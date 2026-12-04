@@ -146,7 +146,7 @@ TinyFish bills the operator's wallet. Search (12,000/day) and Fetch (1,000 URLs/
 
 Google sign-in uses [Neon's managed Better Auth](https://neon.com/docs/auth/overview) (`@neon/auth`) and only exists for the web app. `/api/arc/v1/*` never reads a session: anyone can call it with an x402 payment.
 
-- `lib/auth/server.ts` and `app/api/auth/[...path]`: Neon Auth. It's disabled cleanly when `NEON_AUTH_BASE_URL` isn't set.
+- `lib/auth/server.ts` and `app/api/auth/[...path]`: Neon Auth. It's disabled cleanly when `NEON_AUTH_BASE_URL` or `NEON_AUTH_COOKIE_SECRET` isn't set.
 - `proxy.ts`: required. Google returns to `?neon_auth_session_verifier=…`, and only the middleware exchanges that verifier for the session cookie. Every page is public, so it skips `auth.middleware()` (route protection) and calls `processAuthMiddleware` directly: exchange, refresh, never redirect. Nothing to keep in sync when you add a page. `/api/*` is outside the matcher, which `pnpm selftest` asserts.
 - `GET /api/wallet` creates the user's wallet on first sign-in (`lib/wallet.ts`). The private key is generated server-side and stored in `wallets`, encrypted with AES-256-GCM under `WALLET_ENCRYPTION_KEY`, with the user id as AAD.
 - `POST /api/wallet/sign` signs one EIP-3009 authorization. The request names only the CAIP-2 `network`; the server rebuilds every EIP-712 domain field from `CHAINS`, so a caller can pick an allowlisted chain but can never make us sign one chain's payment under another chain's token. `checkAuthorization()` rejects an unknown network and only allows payments `to` our `PAY_TO_ADDRESS`, up to `PLATFORM_WALLET_MAX_PER_PAYMENT`, valid for at most 1 h. The playground uses it as an ordinary x402 signer (`platformSigner` in `lib/pay-client.ts`).

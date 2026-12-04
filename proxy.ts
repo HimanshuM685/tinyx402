@@ -28,6 +28,7 @@ export default async function proxy(request: NextRequest) {
     baseUrl: authConfig.baseUrl,
     cookieSecret: authConfig.cookies.secret,
     sameSite: authConfig.cookies.sameSite,
+    logLevel: authConfig.logLevel,
   });
 
   if (result.action === "redirect_oauth") {

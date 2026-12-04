@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { ENDPOINTS, PRICES, RESEARCH_MAX_PRICE } from "@/lib/pricing";
+import { ENDPOINTS, PRICES, RESEARCH_MAX_PRICE, toTinybars } from "@/lib/pricing";
 import { CHAINS, NETWORKS, apiPath } from "@/lib/chains";
 import { facilitatorUrlFor } from "@/lib/chain-guard";
 import { SearchQuery, FetchBody, AgentBody, ResearchBody, BrowserBody, DatasetBody } from "@/lib/schemas";
@@ -15,14 +15,18 @@ export function GET() {
   const paths: Record<string, unknown> = {};
   // One path per endpoint per chain: the URL decides the asset, so each has a single x-x402.
   let chain: (typeof NETWORKS)[number] = NETWORKS[0];
-  const x402For = (product: keyof typeof PRICES) => ({
-    scheme: "exact",
-    network: chain,
-    asset: CHAINS[chain].asset.address,
-    amount: PRICES[product],
-    extra: CHAINS[chain].asset.extra,
-    facilitator: facilitatorUrlFor(chain),
-  });
+  // Hedera offers USDC then HBAR (tinybars at a fixed rate); its `extra.feePayer` is filled in
+  // from the facilitator's /supported at request time, so it is not listed here.
+  const x402For = (product: keyof typeof PRICES) => {
+    const c = CHAINS[chain];
+    const base = { scheme: "exact", network: chain, facilitator: facilitatorUrlFor(chain) };
+    return c.kind === "hedera"
+      ? [
+          { ...base, asset: c.asset.address, amount: PRICES[product] },
+          ...c.altAssets.map((a) => ({ ...base, asset: a.address, amount: toTinybars(PRICES[product]) })),
+        ]
+      : [{ ...base, asset: c.asset.address, amount: PRICES[product], extra: c.asset.extra }];
+  };
   for (const n of NETWORKS) {
    chain = n;
    for (const e of ENDPOINTS) {
@@ -32,7 +36,7 @@ export function GET() {
       operationId: `${e.id.replace(/-(\w)/g, (_, c) => c.toUpperCase())}_${CHAINS[n].slug}`,
       summary: e.title,
       description: `${e.description}. Price: ${PRICES[e.product]} base units${e.product === "datasets" ? " per target_rows" : ""}${e.product === "research" ? ` (${RESEARCH_MAX_PRICE} for mode "max")` : ""}, paid via x402. Backed by TinyFish.`,
-      "x-x402": [x402For(e.product)],
+      "x-x402": x402For(e.product),
       security: [{ x402: [] }],
       responses: {
         "200": { description: "Success. PAYMENT-RESPONSE header carries the settlement receipt.", content: { [e.stream ? "text/event-stream" : "application/json"]: {} } },

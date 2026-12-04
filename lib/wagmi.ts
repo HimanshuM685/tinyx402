@@ -3,7 +3,7 @@ import { connectorsForWallets } from "@rainbow-me/rainbowkit";
 import { braveWallet, coinbaseWallet, injectedWallet, rabbyWallet } from "@rainbow-me/rainbowkit/wallets";
 import { createConfig, http } from "wagmi";
 import type { Chain } from "viem";
-import { CHAINS, NETWORKS } from "./chains";
+import { CHAINS, EVM_NETWORKS } from "./chains";
 
 // Browser wallets only, no WalletConnect, so no Reown project ID is needed.
 // Installed extensions (MetaMask, Rabby, OKX…) also appear automatically via EIP-6963.
@@ -12,7 +12,8 @@ const connectors = connectorsForWallets(
   { appName: "tinyx402", projectId: "unused" }, // only read by WalletConnect-based wallets, none listed
 );
 
-const chains = NETWORKS.map((n) => CHAINS[n].chain) as [Chain, ...Chain[]];
+// EVM only: Hedera pays through HashPack/WalletConnect (lib/hedera-wallet.ts), not wagmi.
+const chains = EVM_NETWORKS.map((n) => CHAINS[n].chain) as [Chain, ...Chain[]];
 
 export const wagmiConfig = createConfig({
   chains,

@@ -5,12 +5,35 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAccount, useReadContract } from "wagmi";
 import { ConnectButton, useConnectModal } from "@rainbow-me/rainbowkit";
 import { authClient } from "@/lib/auth/client";
-import { CHAINS, NETWORKS, formatAmount, type Network } from "@/lib/chains";
+import { CHAINS, EVM_NETWORKS, formatAmount, type EvmNetwork } from "@/lib/chains";
 import { erc20Abi } from "@/lib/wagmi";
 import { CopyButton } from "./copy-button";
 
 export type PlatformWallet = { user: { name: string; email: string; image?: string | null }; address: `0x${string}`; maxPerPayment: string };
 type WalletState = { wallet: PlatformWallet | null; authEnabled: boolean; error?: string };
+
+const KEY = ["platform-wallet"];
+const SIGNED_OUT: WalletState = { wallet: null, authEnabled: true };
+const VERIFIER = "neon_auth_session_verifier";
+
+/**
+ * Google returns to `?neon_auth_session_verifier=…`. `proxy.ts` tries to swap it for the session
+ * cookie on the navigation, but if that didn't happen the verifier is still in the URL, and the
+ * SDK's own client path finishes it: `getSession()` forwards the verifier to /api/auth, which sets
+ * the cookie, then strips it from the URL. Without this the user lands back signed out.
+ */
+async function finishOAuthReturn() {
+  if (!new URLSearchParams(window.location.search).has(VERIFIER)) return;
+  try {
+    await authClient.getSession();
+  } finally {
+    const url = new URL(window.location.href); // the SDK strips it only on success
+    if (url.searchParams.has(VERIFIER)) {
+      url.searchParams.delete(VERIFIER);
+      history.replaceState(history.state, "", url.href);
+    }
+  }
+}
 
 /**
  * Google-login platform wallet. The first fetch after sign-in creates the wallet server-side
@@ -22,17 +45,21 @@ type WalletState = { wallet: PlatformWallet | null; authEnabled: boolean; error?
  */
 export function usePlatformWallet() {
   const q = useQuery({
-    queryKey: ["platform-wallet"],
+    queryKey: KEY,
     queryFn: async (): Promise<WalletState> => {
+      await finishOAuthReturn().catch(() => {}); // a failed exchange surfaces below as signed out
       const r = await fetch("/api/wallet");
       if (r.ok) return { wallet: await r.json(), authEnabled: true };
-      if (r.status === 401) return { wallet: null, authEnabled: true }; // signed out
+      if (r.status === 401) return SIGNED_OUT;
       if (r.status === 503) return { wallet: null, authEnabled: false }; // Google login not configured
       const { message } = await r.json().catch(() => ({ message: "" }));
       return { wallet: null, authEnabled: true, error: message || `Wallet unavailable (HTTP ${r.status})` };
     },
-    staleTime: Infinity, // changes only on sign-in/out, which update the cache directly
-    refetchOnWindowFocus: false,
+    // Sign-in reloads the page; sign-out writes the cache. Refetching on focus is for the other
+    // tabs: a sign-out there has to drop this tab's chip too.
+    staleTime: 30_000,
+    refetchOnWindowFocus: true,
+    retry: 1,
   });
   return { ...q, data: q.data?.wallet ?? null, authEnabled: q.data?.authEnabled ?? false, error: q.data?.error };
 }
@@ -61,11 +88,17 @@ export function GetStarted({ label = "Get started", className }: { label?: strin
   async function google() {
     setPending(true);
     setError("");
-    const { error } = await authClient.signIn.social({ provider: "google", callbackURL: window.location.href });
-    if (error) {
+    try {
+      // The SDK's fetch throws on non-2xx, so `{ error }` is a fallback, not the main path.
+      const back = new URL(window.location.href);
+      back.searchParams.delete(VERIFIER); // a stale, spent verifier would be read before the new one
+      const { error } = await authClient.signIn.social({ provider: "google", callbackURL: back.href });
+      if (!error) return; // navigating away to Google; keep the button disabled
       setError(error.message || "Google sign-in failed");
-      setPending(false);
-    } // success navigates away to Google
+    } catch (e) {
+      setError((e as Error).message || "Google sign-in failed");
+    }
+    setPending(false);
   }
 
   return (
@@ -123,8 +156,8 @@ export function GetStarted({ label = "Get started", className }: { label?: strin
           {error && <p role="alert" className="mt-3 rounded-lg bg-danger/10 px-3 py-2 text-xs text-danger">{error}</p>}
 
           <ul className="mt-5 space-y-1.5 border-t border-line pt-4 text-xs text-muted">
-            {authEnabled && <li><span className="text-ink">Google</span> creates one wallet that works on every supported chain. No extension, no pop-ups when you pay.</li>}
-            <li><span className="text-ink">Wallet</span>: MetaMask, Rabby, Brave, Coinbase or any browser wallet.</li>
+            {authEnabled && <li><span className="text-ink">Google</span> creates one wallet that works on every EVM chain (Arc, Whitechain). No extension, no pop-ups when you pay.</li>}
+            <li><span className="text-ink">Wallet</span>: MetaMask, Rabby, Brave, Coinbase or any browser wallet. Hedera uses HashPack, connected in the playground.</li>
             <li>
               Agents and scripts need neither. Call the API with x402 directly. <Link href="/docs/authentication" className="text-accent hover:underline" onClick={() => ref.current?.close()}>How</Link>
             </li>
@@ -136,7 +169,7 @@ export function GetStarted({ label = "Get started", className }: { label?: strin
 }
 
 /** One chain's balance for the platform wallet. Its own component so the hook isn't in a loop. */
-function Balance({ address, network }: { address: `0x${string}`; network: Network }) {
+function Balance({ address, network }: { address: `0x${string}`; network: EvmNetwork }) {
   const { asset, chain } = CHAINS[network];
   const bal = useReadContract({
     // balanceOf, i.e. the ERC-20 view. On Arc the native view is 18 decimals for the same
@@ -160,6 +193,7 @@ function Balance({ address, network }: { address: `0x${string}`; network: Networ
 function AccountChip({ w }: { w: PlatformWallet }) {
   const qc = useQueryClient();
   const [signOutError, setSignOutError] = useState("");
+  const [signingOut, setSigningOut] = useState(false);
   return (
     <details className="relative">
       <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg border border-line px-2 py-1.5 text-sm hover:bg-surface-2 [&::-webkit-details-marker]:hidden">
@@ -170,12 +204,12 @@ function AccountChip({ w }: { w: PlatformWallet }) {
         <p className="truncate font-medium">{w.user.name}</p>
         <p className="truncate text-xs text-muted">{w.user.email}</p>
         <div className="mt-3 rounded-lg bg-surface-2 p-3">
-          <p className="text-xs text-muted">Your wallet · same address on every chain</p>
+          <p className="text-xs text-muted">Your wallet · same address on every EVM chain</p>
           <p className="mt-1 flex items-center justify-between gap-2 font-mono text-xs">
             {short(w.address)} <CopyButton text={w.address} />
           </p>
           <div className="mt-2 border-t border-line pt-2">
-            {NETWORKS.map((n) => (
+            {EVM_NETWORKS.map((n) => (
               <Balance key={n} address={w.address} network={n} />
             ))}
           </div>
@@ -184,19 +218,27 @@ function AccountChip({ w }: { w: PlatformWallet }) {
           Get test funds
         </Link>
         <button
+          disabled={signingOut}
           onClick={async () => {
             setSignOutError("");
-            // `throw: false` is set by the SDK, so a failed sign-out comes back here instead of
-            // raising. Writing `wallet: null` regardless is how sign-out used to "work": the chip
-            // vanished while the session cookie lived on, and the next reload signed you back in.
-            const { error } = await authClient.signOut();
-            if (error) return setSignOutError(error.message || "Sign out failed");
-            // Refetch instead of asserting the new state: /api/wallet is what knows.
-            await qc.invalidateQueries({ queryKey: ["platform-wallet"] });
+            setSigningOut(true);
+            try {
+              // The SDK's fetch throws on non-2xx; `{ error }` is only a fallback. Clear the
+              // cache only after the server confirmed, or the chip vanishes while the session
+              // cookie lives on and the next reload signs you back in.
+              const { error } = await authClient.signOut();
+              if (error) throw new Error(error.message || "Sign out failed");
+              qc.setQueryData(KEY, SIGNED_OUT); // signed-out UI now, not after a refetch
+              qc.invalidateQueries({ queryKey: KEY }); // then confirm with /api/wallet
+            } catch (e) {
+              setSignOutError((e as Error).message || "Sign out failed");
+            } finally {
+              setSigningOut(false);
+            }
           }}
-          className="mt-3 w-full rounded-lg border border-line px-3 py-2 text-sm hover:bg-surface-2"
+          className="mt-3 w-full rounded-lg border border-line px-3 py-2 text-sm hover:bg-surface-2 disabled:opacity-60"
         >
-          Sign out
+          {signingOut ? "Signing out…" : "Sign out"}
         </button>
         {signOutError && <p role="alert" className="mt-2 rounded-lg bg-danger/10 px-3 py-2 text-xs text-danger">{signOutError}</p>}
       </div>

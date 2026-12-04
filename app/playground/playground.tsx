@@ -1,12 +1,14 @@
 "use client";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { useAccount, useReadContract, useSwitchChain, useWalletClient, useBalance } from "wagmi";
-import { ENDPOINTS, quote } from "@/lib/pricing";
-import { CHAINS, apiPath, explorerTx, formatAmount, isNetwork, type Network } from "@/lib/chains";
+import { ENDPOINTS, quote, toTinybars } from "@/lib/pricing";
+import { CHAINS, apiPath, explorerTx, formatAmount, isNetwork, type EvmNetwork, type Network } from "@/lib/chains";
 import { useNetwork } from "@/lib/use-network";
 import { NetworkPicker } from "@/components/network-picker";
 import { erc20Abi } from "@/lib/wagmi";
-import { createPaidFetch, walletSigner, platformSigner, readSettlement, saveRun, type PayEvent, type Settlement } from "@/lib/pay-client";
+import { WC_PROJECT_ID, connectHedera, hederaBalances, hederaSigner, restoreHedera, type HederaConnection } from "@/lib/hedera-wallet";
+import { createPaidFetch, createHederaPaidFetch, walletSigner, platformSigner, readSettlement, saveRun, type PayEvent, type Settlement } from "@/lib/pay-client";
 import { usePlatformWallet, GetStarted } from "@/components/account";
 import { CopyButton } from "@/components/copy-button";
 import { readSse } from "@/lib/sse";
@@ -17,7 +19,7 @@ const newId = () => crypto.randomUUID();
 
 type LogLine = { t: number; label: string; detail?: string; tone?: "ok" | "warn" | "err" | "muted" };
 
-function describe(e: PayEvent, network: Network): LogLine {
+function describe(e: PayEvent, network: Network, unit: { decimals: number; symbol: string }): LogLine {
   const t = Date.now();
   switch (e.kind) {
     case "request":
@@ -27,9 +29,13 @@ function describe(e: PayEvent, network: Network): LogLine {
     case "payment-required":
       return { t, label: "Payment requirements received", detail: JSON.stringify(e.requirements, null, 2), tone: "warn" };
     case "signing":
-      return { t, label: `Requesting EIP-3009 signature · ${formatAmount(e.amount, network)} ${CHAINS[network].asset.symbol}`, detail: `to ${e.payTo}` };
+      return {
+        t,
+        label: `${CHAINS[network].kind === "hedera" ? "Requesting Hedera transfer signature" : "Requesting EIP-3009 signature"} · ${formatAmount(e.amount, network, unit.decimals)} ${unit.symbol}`,
+        detail: `to ${e.payTo}`,
+      };
     case "signed":
-      return { t, label: "Authorization signed (no gas)", tone: "ok" };
+      return { t, label: CHAINS[network].kind === "hedera" ? "Transfer signed, not submitted (facilitator pays the fee)" : "Authorization signed (no gas)", tone: "ok" };
     case "settled":
       return { t, label: "Settled on-chain", detail: e.transaction, tone: "ok" };
     case "error":
@@ -43,9 +49,29 @@ export function Playground() {
   const { switchChain } = useSwitchChain();
   const platform = usePlatformWallet().data;
   const [source, setSource] = useState<"platform" | "browser">("platform");
-  // Google platform wallet when signed in (unless the user picks their browser wallet).
-  const onPlatform = !!platform && (source === "platform" || !isConnected);
+  // Both chains are offered in the 402; `network` is the user's pick and there is no default.
+  const { network } = useNetwork();
+  const cfg = network ? CHAINS[network] : null;
+  const evm = cfg?.kind === "evm" ? cfg : null;
+  const hedera = cfg?.kind === "hedera" ? cfg : null;
+  // Google platform wallet when signed in (unless the user picks their browser wallet). EVM only:
+  // it holds an EVM key, and Hedera needs a signed TransferTransaction from a 0.0.x account.
+  const onPlatform = !hedera && !!platform && (source === "platform" || !isConnected);
   const payer = onPlatform ? platform.address : address;
+
+  // Hedera: HashPack (or any Hedera WalletConnect wallet), USDC or HBAR.
+  const [hconn, setHconn] = useState<HederaConnection | null>(null);
+  const [hAsset, setHAsset] = useState<"USDC" | "HBAR">("USDC");
+  const [hError, setHError] = useState("");
+  useEffect(() => {
+    if (!hedera || hconn) return;
+    restoreHedera().then((c) => c && setHconn(c)).catch(() => {});
+  }, [hedera, hconn]);
+  const hbal = useQuery({
+    queryKey: ["hedera-balances", hconn?.accountId],
+    queryFn: () => hederaBalances(hconn!.accountId),
+    enabled: !!hedera && !!hconn,
+  });
   const [id, setId] = useState<Id>("search");
   const [forms, setForms] = useState(DEFAULTS);
   const [cap, setCap] = useState("0.25");
@@ -61,39 +87,44 @@ export function Playground() {
   const form = forms[id];
   const set = (k: string, v: string | boolean) => setForms((s) => ({ ...s, [id]: { ...s[id], [k]: v } }));
 
-  // Both chains are offered in the 402; `network` is the user's pick and there is no default.
-  const { network } = useNetwork();
-  const cfg = network ? CHAINS[network] : null;
   const bal = useReadContract({
-    address: cfg?.asset.address,
+    address: evm?.asset.address,
     abi: erc20Abi,
     functionName: "balanceOf",
     args: payer ? [payer] : undefined,
-    chainId: cfg?.chain.id,
-    query: { enabled: !!payer && !!cfg },
+    chainId: evm?.chain.id,
+    query: { enabled: !!payer && !!evm },
   });
   // Native/gas balance. Not needed to pay (the facilitator covers gas) and on Arc this reads
   // the 18-decimal view of the very same USDC the payment uses at 6 — shown only as a courtesy.
-  const gas = useBalance({ address: payer, chainId: cfg?.chain.id, query: { enabled: !!payer && !!cfg } });
-  const funds = bal.data as bigint | undefined;
-  const wrongChain = !onPlatform && isConnected && !!cfg && chainId !== cfg.chain.id;
-  const signer = onPlatform ? platformSigner(platform.address) : wallet ? walletSigner(wallet) : null;
+  const gas = useBalance({ address: payer, chainId: evm?.chain.id, query: { enabled: !!payer && !!evm } });
+  const wrongChain = !!evm && !onPlatform && isConnected && chainId !== evm.chain.id;
+  const signer = hedera ? null : onPlatform ? platformSigner(platform.address) : wallet ? walletSigner(wallet) : null;
+  const ready = hedera ? !!hconn : !!signer;
   const req = useMemo(() => buildRequest(id, form), [id, form]);
-  const price = quote(ep.product, "error" in req ? forms[id] : req.body);
-  const capBase = Math.round(Number(cap) * 10 ** (cfg?.asset.decimals ?? 6));
-  const overCap = capBase < Number(price);
+  const usdPrice = quote(ep.product, "error" in req ? forms[id] : req.body);
+  // What is actually paid: the chain's primary asset, or HBAR on Hedera if picked (tinybars).
+  const payHbar = !!hedera && hAsset === "HBAR";
+  const unit = payHbar ? hedera!.altAssets[0] : (cfg?.asset ?? { decimals: 6, symbol: "" });
+  const price = payHbar ? toTinybars(usdPrice) : usdPrice;
+  const funds = hedera ? (payHbar ? hbal.data?.hbar : (hbal.data?.usdc ?? undefined)) : (bal.data as bigint | undefined);
+  const notAssociated = !!hedera && !payHbar && hbal.data?.usdc === null;
+  // The cap is entered in USD; on Hedera HBAR it is converted at the same fixed rate as prices.
+  const capUsd = Math.round(Number(cap) * 1e6);
+  const capBase = payHbar ? Number(toTinybars(String(capUsd))) : capUsd;
+  const overCap = capUsd < Number(usdPrice);
   const lowBalance = funds !== undefined && funds < BigInt(price);
 
 
   async function run() {
-    if (!signer || !network || "error" in req) return; // no default chain: nothing to pay on until picked
+    if (!ready || !network || "error" in req) return; // no default chain: nothing to pay on until picked
     setBusy(true);
     setLog([]);
     setEvents([]);
     setResult(null);
     setSettle(null);
     setLive(null);
-    const push = (e: PayEvent) => setLog((l) => [...l, describe(e, network!)]);
+    const push = (e: PayEvent) => setLog((l) => [...l, describe(e, network!, unit)]);
     const abort = new AbortController();
     abortRef.current = abort;
     const started = now();
@@ -101,7 +132,12 @@ export function Playground() {
     let status = 0;
     let s: Settlement | null = null;
     try {
-      const paidFetch = createPaidFetch(signer, network, push, String(capBase));
+      const paidFetch = hedera
+        ? await createHederaPaidFetch(hederaSigner(hconn!), network, push, {
+            address: unit === hedera.asset ? hedera.asset.address : hedera.altAssets[0].address,
+            maxAmountPerPayment: String(capBase),
+          })
+        : createPaidFetch(signer!, network as EvmNetwork, push, String(capBase));
       const res = await paidFetch(apiPath(network, req.url), { ...req.init, signal: abort.signal });
       status = res.status;
       s = readSettlement(res);
@@ -151,11 +187,11 @@ export function Playground() {
         id: newId(),
         at: Math.round(performance.timeOrigin + now()),
         endpoint: apiPath(network, ep.path),
-        amount: s?.transaction ? price : "0",
+        amount: s?.transaction ? usdPrice : "0", // USD base units, like the server log
         network: isNetwork(s?.network) ? s.network : network,
         status,
         ms: Math.round(now() - started),
-        payer: s?.payer ?? payer,
+        payer: s?.payer ?? (hedera ? hconn?.accountId : payer),
         tx: s?.transaction,
         input: req.body,
         output: body,
@@ -166,7 +202,8 @@ export function Playground() {
     } finally {
       setBusy(false);
       abortRef.current = null;
-      bal.refetch();
+      if (hedera) hbal.refetch();
+      else bal.refetch();
     }
   }
 
@@ -203,7 +240,29 @@ export function Playground() {
         </div>
 
         <div className="rounded-xl border border-line bg-surface p-4 text-sm">
-          {platform && isConnected && (
+          {hedera && hconn && (
+            <Row
+              k="Hedera account"
+              v={
+                <span className="flex items-center gap-1.5 font-mono text-xs">
+                  {hconn.accountId}
+                  <button className="text-muted hover:text-ink" onClick={() => { hconn.disconnect(); setHconn(null); }}>disconnect</button>
+                </span>
+              }
+            />
+          )}
+          {hedera && (
+            <Row
+              k={<label htmlFor="hasset">Pay with</label>}
+              v={
+                <select id="hasset" value={hAsset} onChange={(e) => setHAsset(e.target.value as "USDC" | "HBAR")} className="rounded-md border border-line bg-bg px-2 py-1">
+                  <option value="USDC">USDC (0.0.429274)</option>
+                  <option value="HBAR">HBAR</option>
+                </select>
+              }
+            />
+          )}
+          {!hedera && platform && isConnected && (
             <Row
               k="Pay from"
               v={
@@ -225,15 +284,27 @@ export function Playground() {
               }
             />
           )}
-          <Row k="Cost" v={<span className="font-mono">{cfg ? `${formatAmount(price, network!)} ${cfg.asset.symbol}` : "pick a network"}</span>} />
+          <Row k="Cost" v={<span className="font-mono">{cfg ? `${formatAmount(price, network!, unit.decimals)} ${unit.symbol}` : "pick a network"}</span>} />
           <Row
-            k={`Your ${cfg ? cfg.asset.symbol : "balance"}`}
-            v={<span className={`font-mono ${lowBalance ? "text-danger" : ""}`}>{funds === undefined || !network ? "–" : formatAmount(funds, network)}</span>}
+            k={`Your ${cfg ? unit.symbol : "balance"}`}
+            v={
+              <span className={`font-mono ${lowBalance || notAssociated ? "text-danger" : ""}`}>
+                {notAssociated ? "not associated" : funds === undefined || !network ? "–" : formatAmount(funds, network, unit.decimals)}
+              </span>
+            }
           />
-          <Row
-            k={`Your ${cfg ? cfg.chain.nativeCurrency.symbol : "gas token"} (not needed)`}
-            v={<span className="font-mono text-muted">{gas.data ? Number(gas.data.formatted).toFixed(4) : "–"}</span>}
-          />
+          {evm && (
+            <Row
+              k={`Your ${evm.chain.nativeCurrency.symbol} (not needed)`}
+              v={<span className="font-mono text-muted">{gas.data ? Number(gas.data.formatted).toFixed(4) : "–"}</span>}
+            />
+          )}
+          {hedera && !payHbar && (
+            <Row
+              k="Your HBAR (not needed)"
+              v={<span className="font-mono text-muted">{hbal.data?.hbar === undefined ? "–" : formatAmount(hbal.data.hbar, network!, 8)}</span>}
+            />
+          )}
           <Row
             k={<label htmlFor="cap">Spend cap / payment</label>}
             v={
@@ -245,15 +316,40 @@ export function Playground() {
                   onChange={(e) => setCap(e.target.value)}
                   className="w-20 rounded-md border border-line bg-bg px-2 py-1 text-right font-mono"
                 />
-                <span className="text-muted">{cfg ? cfg.asset.symbol : ""}</span>
+                <span className="text-muted">{hedera ? "USD" : cfg ? cfg.asset.symbol : ""}</span>
               </span>
             }
           />
           {overCap && <p className="mt-2 text-xs text-warn">Cap is below this endpoint&apos;s price; the client will refuse to pay.</p>}
-          {lowBalance && cfg && <p className="mt-2 text-xs text-danger">Not enough test {cfg.asset.symbol}. {cfg.faucet.note}</p>}
+          {notAssociated && (
+            <p className="mt-2 text-xs text-danger">
+              {hconn?.accountId} is not associated with USDC 0.0.429274, so it can&apos;t hold or pay it. Associate it in HashPack (Tokens → +), or pay with HBAR.
+            </p>
+          )}
+          {lowBalance && cfg && <p className="mt-2 text-xs text-danger">Not enough test {unit.symbol}. {cfg.faucet.note}</p>}
         </div>
 
-        {!signer ? (
+        {hedera && !WC_PROJECT_ID ? (
+          <div className="rounded-lg border border-line bg-surface-2 px-4 py-3 text-xs text-muted">
+            Paying on Hedera from the browser needs a WalletConnect project ID on this deployment. Scripts and agents can still pay:{" "}
+            <code className="font-mono text-ink">pnpm pay --chain hedera search &quot;x402&quot;</code> ·{" "}
+            <a href="/docs/networks#hedera" className="text-accent hover:underline">Hedera guide</a>
+          </div>
+        ) : hedera && !hconn ? (
+          <div className="flex flex-col gap-2">
+            <button
+              onClick={() => {
+                setHError("");
+                connectHedera().then(setHconn, (e) => setHError((e as Error).message));
+              }}
+              className="rounded-lg bg-accent px-4 py-3 text-sm font-medium text-accent-ink hover:opacity-90"
+            >
+              Connect HashPack
+            </button>
+            <p className="text-xs text-muted">Any Hedera wallet that supports WalletConnect works. The account must be associated with the token it pays in.</p>
+            {hError && <p role="alert" className="text-xs text-danger">{hError}</p>}
+          </div>
+        ) : !ready ? (
           <GetStarted
             label="Get started to run"
             className="rounded-lg bg-accent px-4 py-3 text-sm font-medium text-accent-ink hover:opacity-90"
@@ -264,18 +360,18 @@ export function Playground() {
             <span>Choose a network to pay on</span>
             <NetworkPicker />
           </div>
-        ) : wrongChain ? (
-          <button onClick={() => switchChain({ chainId: cfg.chain.id })} className="rounded-lg bg-warn px-4 py-3 text-sm font-medium text-black">
+        ) : wrongChain && evm ? (
+          <button onClick={() => switchChain({ chainId: evm.chain.id })} className="rounded-lg bg-warn px-4 py-3 text-sm font-medium text-black">
             Switch to {cfg.label}
           </button>
         ) : (
           <div className="flex gap-2">
             <button
               onClick={run}
-              disabled={busy || !signer || "error" in req || overCap}
+              disabled={busy || !ready || "error" in req || overCap || notAssociated}
               className="flex-1 rounded-lg bg-accent px-4 py-3 text-sm font-medium text-accent-ink hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {busy ? "Running…" : `Run with x402 · ${formatAmount(price, network!)} ${cfg.asset.symbol}`}
+              {busy ? "Running…" : `Run with x402 · ${formatAmount(price, network!, unit.decimals)} ${unit.symbol}`}
             </button>
             {busy && (
               <button onClick={() => abortRef.current?.abort()} className="rounded-lg border border-line px-4 text-sm">
@@ -320,7 +416,7 @@ export function Playground() {
           )}
           {settle && (
             <div className="mt-4 rounded-lg border border-accent/30 bg-accent-soft/60 p-3 text-sm">
-              <div className="font-medium">Paid {formatAmount(price, network!)} {cfg?.asset.symbol}</div>
+              <div className="font-medium">Paid {formatAmount(price, network!, unit.decimals)} {unit.symbol}</div>
               <a href={explorerTx(settle.transaction, isNetwork(settle.network) ? settle.network : network!)} target="_blank" rel="noreferrer" className="mt-1 block break-all font-mono text-xs text-accent underline">
                 {settle.transaction}
               </a>

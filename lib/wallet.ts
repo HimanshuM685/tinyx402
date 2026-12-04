@@ -5,7 +5,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { getAddress, type Hex } from "viem";
 import { db } from "./db";
 import { wallets } from "./schema";
-import { CHAINS, isNetwork, type Network } from "./chains";
+import { CHAINS, isEvm, isNetwork, type EvmNetwork } from "./chains";
 
 /**
  * Platform wallets for Google users (custodial, testnet). The key is generated server-side,
@@ -86,6 +86,9 @@ export type AuthRequest = { to: string; value: string; validAfter: string; valid
 export function checkAuthorization(req: AuthRequest, from: Hex, payTo: string, now = Math.floor(Date.now() / 1000)) {
   try {
     if (!isNetwork(req.network)) return { error: "unsupported network" };
+    // EIP-3009 only. Hedera payments are a signed TransferTransaction from a 0.0.x account,
+    // which this custodial EVM key cannot produce.
+    if (!isEvm(req.network)) return { error: "the platform wallet pays on EVM chains only" };
     if (getAddress(req.to) !== getAddress(payTo)) return { error: "can only pay this deployment's PAY_TO_ADDRESS" };
     const value = BigInt(req.value);
     const validAfter = BigInt(req.validAfter);
@@ -116,7 +119,7 @@ type Message = Extract<ReturnType<typeof checkAuthorization>, { message: unknown
  * never make us sign a Whitechain USDT authorization for a payment it claimed was on Arc.
  * chainId is part of the domain, so a signature cannot be replayed on the other chain.
  */
-export function signWithKey(pk: Hex, message: Message, network: Network) {
+export function signWithKey(pk: Hex, message: Message, network: EvmNetwork) {
   const { asset, chain } = CHAINS[network];
   return privateKeyToAccount(pk).signTypedData({
     domain: { name: asset.extra.name, version: asset.extra.version, chainId: chain.id, verifyingContract: asset.address },

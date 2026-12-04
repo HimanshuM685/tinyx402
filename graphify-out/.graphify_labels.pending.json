@@ -1,0 +1,18 @@
+{
+  "2": "header.tsx",
+  "3": "scripts",
+  "5": "next",
+  "7": "dependencies",
+  "8": "sidebar.tsx",
+  "9": "package.json",
+  "11": "next.config.ts",
+  "12": "x402.ts",
+  "13": "devDependencies",
+  "14": "@rainbow-me/rainbowkit",
+  "15": "react-dom@19.3.0",
+  "16": "eslint.config.mjs",
+  "17": "pay.py",
+  "19": "remark-gfm@^4.0.1",
+  "20": "@x402/extensions",
+  "21": "@x402/paywall@2.30.0"
+}

@@ -3,7 +3,7 @@ import { isValidElement } from "react";
 import Link from "next/link";
 import { Code } from "@/components/code";
 import { PRICES, type Product } from "@/lib/pricing";
-import { CHAINS, NETWORKS, formatAmount, type Network } from "@/lib/chains";
+import { CHAINS, NETWORKS, apiPath, assetsOf, explorerBase, formatAmount, formatWithSymbol, type Network } from "@/lib/chains";
 
 function slug(children: React.ReactNode) {
   return String(Array.isArray(children) ? children.join("") : children).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
@@ -37,16 +37,10 @@ export function Endpoint({ method, path, product }: { method: string; path: stri
           >
             {method}
           </span>
-          <code className="font-mono text-sm">
-            <span className="text-muted">/api/</span>
-            <span className="text-accent">{CHAINS[n].slug}</span>
-            {path}
-          </code>
+          <EndpointPath network={n} path={path} />
           <span className="ml-auto text-xs text-muted">
             <span className="font-mono">{PRICES[product]}</span> base units ·{" "}
-            <span className="rounded-md bg-accent-soft px-1.5 py-0.5 font-mono text-accent">
-              {formatAmount(PRICES[product], n)} {CHAINS[n].asset.symbol}
-            </span>
+            <span className="rounded-md bg-accent-soft px-1.5 py-0.5 font-mono text-accent">{formatWithSymbol(PRICES[product], n)}</span>
           </span>
         </div>
       ))}
@@ -54,31 +48,51 @@ export function Endpoint({ method, path, product }: { method: string; path: stri
   );
 }
 
+/** Built from `apiPath` so the docs show whatever the router serves; only the slug is coloured. */
+function EndpointPath({ network, path }: { network: Network; path: string }) {
+  const full = apiPath(network, path);
+  const { slug } = CHAINS[network];
+  const at = full.indexOf(slug);
+  return (
+    <code className="font-mono text-sm">
+      <span className="text-muted">{full.slice(0, at)}</span>
+      <span className="text-accent">{slug}</span>
+      {full.slice(at + slug.length)}
+    </code>
+  );
+}
+
 /** Network/asset table for the docs, rendered from CHAINS so it can never drift from code. */
 export function Networks() {
+  const na = <span className="text-muted">—</span>;
+  const link = (url: string) => (
+    <a href={url} target="_blank" rel="noreferrer" className="text-accent hover:underline">
+      {url.replace(/^https:\/\//, "")}
+    </a>
+  );
   const rows: [string, (n: Network) => React.ReactNode][] = [
     ["CAIP-2", (n) => <code className="font-mono text-xs">{n}</code>],
-    ["Chain ID", (n) => <code className="font-mono text-xs">{CHAINS[n].chain.id}</code>],
-    ["Asset", (n) => `${CHAINS[n].asset.symbol} (${CHAINS[n].asset.decimals} decimals)`],
-    ["Asset address", (n) => <code className="break-all font-mono text-xs">{CHAINS[n].asset.address}</code>],
+    ["Chain ID", (n) => { const c = CHAINS[n]; return c.kind === "evm" ? <code className="font-mono text-xs">{c.chain.id}</code> : na; }],
+    ["Asset", (n) => assetsOf(n).map((a) => `${a.symbol} (${a.decimals} decimals)`).join(", then ")],
     [
-      "EIP-712 domain",
-      (n) => (
-        <code className="font-mono text-xs">{`{ name: "${CHAINS[n].asset.extra.name}", version: "${CHAINS[n].asset.extra.version}" }`}</code>
-      ),
+      "Asset address",
+      (n) => assetsOf(n).map((a) => <code key={a.address} className="mr-2 block break-all font-mono text-xs">{a.address}</code>),
     ],
-    ["RPC", (n) => <code className="break-all font-mono text-xs">{CHAINS[n].chain.rpcUrls.default.http[0]}</code>],
     [
-      "Explorer",
+      "Signs",
       (n) => {
-        const url = CHAINS[n].chain.blockExplorers!.default.url;
-        return (
-          <a href={url} target="_blank" rel="noreferrer" className="text-accent hover:underline">
-            {url.replace(/^https:\/\//, "")}
-          </a>
+        const c = CHAINS[n];
+        return c.kind === "evm" ? (
+          <code className="font-mono text-xs">{`EIP-712 { name: "${c.asset.extra.name}", version: "${c.asset.extra.version}" }`}</code>
+        ) : (
+          "A Hedera TransferTransaction naming the facilitator as fee payer (extra.feePayer)"
         );
       },
     ],
+    ["Accounts", (n) => (CHAINS[n].kind === "hedera" ? "0.0.x, associated with USDC" : "0x addresses")],
+    ["RPC / mirror", (n) => { const c = CHAINS[n]; return <code className="break-all font-mono text-xs">{c.kind === "evm" ? c.chain.rpcUrls.default.http[0] : c.mirrorNode}</code>; }],
+    ["Explorer", (n) => link(explorerBase(n))],
+    ["Wallet", (n) => (CHAINS[n].kind === "hedera" ? "HashPack or any Hedera WalletConnect wallet" : "MetaMask or any browser wallet")],
     ["Gas", (n) => CHAINS[n].gasNote],
     ["Facilitator", (n) => <code className="break-all font-mono text-xs">{CHAINS[n].facilitatorUrl}</code>],
   ];

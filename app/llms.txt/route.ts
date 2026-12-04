@@ -1,4 +1,4 @@
-import { ENDPOINTS, PRICES } from "@/lib/pricing";
+import { ENDPOINTS, PRICES, toTinybars } from "@/lib/pricing";
 import { CHAINS, NETWORKS, apiPath } from "@/lib/chains";
 import { facilitatorUrlFor } from "@/lib/chain-guard";
 
@@ -11,13 +11,15 @@ export function GET() {
 > TinyFish web APIs (Search, Fetch, Agent, Research, Datasets, Browser) resold per request over x402. No API keys.
 
 ## Payment
-- Protocol: x402 v2, scheme "exact" (EIP-3009 transferWithAuthorization, gasless for payer)
-- Every 402 lists one \`accepts\` entry per chain below. Pay with whichever asset you hold; prices are identical in base units.
+- Protocol: x402 v2, scheme "exact". Gasless for the payer on every chain: the facilitator pays the fee.
+- The chain is chosen by the URL prefix below; each 402 quotes that chain only. Prices are identical in USD base units (6 decimals).
 ${NETWORKS.map((n) => {
   const c = CHAINS[n];
-  return `- ${n} (${c.label}): asset ${c.asset.address} (${c.asset.symbol}, ${c.asset.decimals} decimals, EIP-712 domain name "${c.asset.extra.name}", version "${c.asset.extra.version}"), facilitator ${facilitatorUrlFor(n)}`;
+  return c.kind === "hedera"
+    ? `- ${n} (${c.label}): signed Hedera TransferTransaction (@x402/hedera ExactHederaScheme), payer is a 0.0.x account. Assets: ${c.asset.symbol} ${c.asset.address} (${c.asset.decimals} decimals, account must be associated) first, then ${c.altAssets.map((a) => `${a.symbol} ${a.address} (${a.decimals} decimals, e.g. search = ${toTinybars(PRICES.search)} tinybars)`).join(", ")}. extra.feePayer comes from the facilitator. Facilitator ${facilitatorUrlFor(n)}`
+    : `- ${n} (${c.label}): EIP-3009 transferWithAuthorization (@x402/evm ExactEvmScheme). Asset ${c.asset.address} (${c.asset.symbol}, ${c.asset.decimals} decimals, EIP-712 domain name "${c.asset.extra.name}", version "${c.asset.extra.version}"), facilitator ${facilitatorUrlFor(n)}`;
 }).join("\n")}
-- Client: @x402/fetch wrapFetchWithPaymentFromConfig + @x402/evm ExactEvmScheme. Register the scheme for the chain you intend to pay on, and always set spendControls.allowedAssets.
+- Client: @x402/fetch wrapFetchWithPaymentFromConfig with the scheme for the chain you pay on (ExactEvmScheme or ExactHederaScheme), and always set spendControls.allowedAssets.
 - Failed requests (4xx/5xx) are never settled.
 
 ## Endpoints

@@ -4,19 +4,20 @@ export const metadata = { title: "Networks + facilitators" };
 
 Endpoints are **per chain**: `/api/<chain>/v1/<endpoint>`. The prefix picks the asset, so each
 `402` quotes exactly one and a caller can never be surprised by which chain it must pay on. The
-price is the same number of base units everywhere. There is no default — pick a prefix.
+USD price is the same everywhere. There is no default — pick a prefix.
 
 | Chain | Prefix | Example |
 | --- | --- | --- |
 | Arc Testnet | `arc` | `/api/arc/v1/search` |
 | Whitechain Sepolia | `whitechain` | `/api/whitechain/v1/search` |
+| Hedera Testnet | `hedera` | `/api/hedera/v1/search` |
 
 The old `/api/v1/*` paths are gone; they answer `410` with the replacements, because picking a
 chain for you would mean charging you in an asset you did not choose.
 
 <Networks />
 
-Prices are identical across chains because both assets use 6 decimals, so `10000` is `0.01` either way. Chains are defined in `lib/chains.ts`; `X402_NETWORKS` narrows which ones a deployment advertises.
+Prices are identical across chains because every primary asset uses 6 decimals, so `10000` is `0.01` USDC or USDT alike. On Hedera the same `402` also offers HBAR, priced in tinybars at a fixed rate (`NEXT_PUBLIC_HEDERA_HBAR_PER_USD`, default 5 HBAR per USD, never below 0.01 HBAR). Chains are defined in `lib/chains.ts`. A deployment advertises every chain whose pay-to account is set (`PAY_TO_ADDRESS` for the EVM chains, `HEDERA_PAY_TO` for Hedera); `X402_NETWORKS` overrides that list.
 
 ## Choosing one in code
 
@@ -45,6 +46,60 @@ const paidFetch = wrapFetchWithPaymentFromConfig(fetch, {
   straight from the `accepts` entry you chose rather than hardcoding it.
 </Callout>
 
+## Hedera
+
+Hedera is not an EVM chain here, and paying on it works differently:
+
+- **You sign a transfer, not a message.** The payer builds a Hedera `TransferTransaction` that moves the price to us. Its transaction ID names the facilitator's account as fee payer (`extra.feePayer`, which the `402` carries). It is signed but **not submitted**. The facilitator checks it, co-signs as fee payer, submits it and pays the HBAR fee. The money goes straight from payer to us in one transfer.
+- **Accounts are `0.0.x` IDs**, not `0x` addresses. MetaMask can't sign Hedera transactions. In the browser, use **HashPack** (or any Hedera wallet that speaks WalletConnect): pick Hedera in the [playground](/playground) and press **Connect HashPack**.
+- **Two assets.** USDC `0.0.429274` (6 decimals) is listed first and is the price you see everywhere. HBAR `0.0.0` (8 decimals, tinybars) is the second option. Pay with whichever you hold. In code, allowlist only the one you mean to spend.
+- **Token association.** A Hedera account must be associated with an HTS token before it can hold it. To pay in USDC, your account must be associated with `0.0.429274`, or `/verify` rejects the payment before anything is submitted. HBAR needs no association.
+- **No HBAR needed to pay in USDC.** The facilitator pays the network fee.
+- **Validity is at most 180 seconds.** Sign and send promptly; a stale transfer fails and nothing moves.
+
+```ts
+import { wrapFetchWithPaymentFromConfig } from "@x402/fetch";
+import { createClientHederaSigner, PrivateKey } from "@x402/hedera";
+import { ExactHederaScheme } from "@x402/hedera/exact/client";
+
+const signer = createClientHederaSigner(
+  process.env.HEDERA_ACCOUNT_ID!,                              // 0.0.x, associated with USDC
+  PrivateKey.fromStringECDSA(process.env.HEDERA_PRIVATE_KEY!), // or fromStringED25519 / fromStringDer
+  { network: "hedera:testnet" },
+);
+
+const paidFetch = wrapFetchWithPaymentFromConfig(fetch, {
+  schemes: [{ network: "hedera:testnet", client: new ExactHederaScheme(signer) }],
+  spendControls: {
+    allowedAssets: [
+      { network: "hedera:testnet", asset: "0.0.429274", maxAmountPerPayment: "100000" }, // 0.10 USDC
+      // { network: "hedera:testnet", asset: "0.0.0", maxAmountPerPayment: "50000000" }, // 0.5 HBAR
+    ],
+  },
+});
+
+const res = await paidFetch("https://your-domain.com/api/hedera/v1/search?query=x402");
+```
+
+Import `PrivateKey` from `@x402/hedera`, not from `@hiero-ledger/sdk`. The package re-exports the SDK so that one copy is shared; two copies break its type checks. The receipt's `transaction` is a Hedera transaction ID such as `0.0.11722455@1765000000.123456789`, and it opens on [HashScan](https://hashscan.io/testnet).
+
+Associating an account with USDC takes one transaction, which costs a little HBAR, once:
+
+```ts
+import { AccountId, Client, PrivateKey, TokenAssociateTransaction, TokenId } from "@x402/hedera";
+
+const id = AccountId.fromString(process.env.HEDERA_ACCOUNT_ID!);
+const key = PrivateKey.fromStringECDSA(process.env.HEDERA_PRIVATE_KEY!);
+const client = Client.forTestnet().setOperator(id, key);
+await new TokenAssociateTransaction()
+  .setAccountId(id)
+  .setTokenIds([TokenId.fromString("0.0.429274")])
+  .execute(client)
+  .then((r) => r.getReceipt(client));
+```
+
+In HashPack, the same thing is **Tokens → + → `0.0.429274`**.
+
 ## Arc: one balance, two interfaces
 
 The thing to get right on Arc. Its USDC is the native gas token *and* an ERC-20, through one balance read two ways:
@@ -60,21 +115,37 @@ Arc's USDC is a predeploy, so the address is identical on Arc mainnet and Arc Te
 
 ## Facilitators
 
-Each chain has its own facilitator, and the server registers both. The x402 SDK reads `/supported` from each and routes `/verify` and `/settle` by the network inside the payment payload — so nothing in your client has to know which is which.
+Each chain has its own facilitator, and the server registers all of them. The x402 SDK reads `/supported` from each and routes `/verify` and `/settle` by the network inside the payment payload, so nothing in your client has to know which is which.
 
 ```bash
 curl -s https://whitechain.007575.xyz/supported | jq
 curl -s https://arc.007575.xyz/supported | jq
-curl -s https://arc.007575.xyz/health | jq
+curl -s https://hedera.007575.xyz/supported | jq   # extra.feePayer: the account your transfer names
+curl -s https://hedera.007575.xyz/assets | jq
 ```
 
-Both facilitators submit `transferWithAuthorization` and pay the gas, so payers only ever sign. Neither ever holds your funds.
+The EVM facilitators submit `transferWithAuthorization`; the Hedera facilitator co-signs and submits your `TransferTransaction`. Each pays the network fee, so payers only ever sign. None ever holds your funds.
+
+## Marketplaces
+
+Every endpoint is listed in each facilitator's **Bazaar**, so agents can find it there. Each listing comes with its price, input schema and an example. A facilitator only lists an endpoint after calling it itself and checking that the live `402` pays our account, and it keeps re-checking. To browse them:
+
+- Hedera: [hedera.007575.xyz/bazaar](https://hedera.007575.xyz/bazaar). This listing is also mirrored to an HCS-2 registry on Hedera.
+- Over HTTP, on any facilitator: `GET /discovery/resources?payTo=<our account>` or `GET /discovery/search?query=search`.
+
+Operators re-list after each deploy with `pnpm bazaar:register` (see the README).
 
 Arc mainnet (`eip155:5042`) is deliberately not advertised: that facilitator ships with mainnet settlement switched off, so `/verify` answers normally but `/settle` returns `503 mainnet_disabled`. Offering a chain that cannot settle would let an agent sign a payment that can never complete.
 
 ## Getting test funds
 
 - **Arc Testnet** — [faucet.circle.com](https://faucet.circle.com) gives you test USDC. You need nothing else: gas is USDC, and the facilitator pays it anyway.
+- **Hedera Testnet**:
+  1. Create an account at [portal.hedera.com](https://portal.hedera.com), or in HashPack switched to testnet. New portal accounts come with test HBAR.
+  2. Associate the account with USDC `0.0.429274` (see above).
+  3. Mint test USDC at [faucet.circle.com](https://faucet.circle.com), choosing Hedera Testnet.
+
+  To pay in HBAR instead, the portal's HBAR is enough.
 - **Whitechain Sepolia** — the test USDT's `mint` is owner-restricted, so it cannot be self-minted. Ask the facilitator or token operator for an allocation, or have someone transfer you some. 1 USDT covers 100 searches. WBT is only needed if you send your own transactions, which paying does not require.
 
-Add either network to MetaMask with the values in the table above, or press **Switch network** in the [playground](/playground) after choosing a chain.
+For the EVM chains, add the network to MetaMask with the values in the table above, or press **Switch network** in the [playground](/playground) after choosing a chain. For Hedera, use HashPack set to testnet.

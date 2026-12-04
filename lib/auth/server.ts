@@ -7,6 +7,8 @@ export const authConfig =
     ? {
         baseUrl: process.env.NEON_AUTH_BASE_URL,
         cookies: { secret: process.env.NEON_AUTH_COOKIE_SECRET, sameSite: "lax" as const }, // lax: OAuth return is a cross-site navigation
+        // "info" logs upstream 4xx (a failed verifier exchange); "debug" logs every hop.
+        logLevel: (process.env.NEON_AUTH_LOG_LEVEL || "warn") as "silent" | "error" | "warn" | "info" | "debug",
       }
     : null;
 

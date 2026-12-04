@@ -2,6 +2,24 @@ import "server-only";
 import { NextResponse } from "next/server";
 import { CHAINS, NETWORKS, apiPath, isNetwork, networkOfSlug, type Network } from "./chains";
 
+const PAY_TO_RE = { evm: /^0x[0-9a-fA-F]{40}$/, hedera: /^0\.0\.\d+$/ } as const;
+
+/**
+ * Where a chain's payments land. EVM chains share PAY_TO_ADDRESS (0x…); Hedera has its own
+ * HEDERA_PAY_TO, a plain 0.0.x account associated with USDC (the facilitator rejects aliases).
+ */
+export const payToRaw = (n: Network) =>
+  (CHAINS[n].kind === "hedera" ? process.env.HEDERA_PAY_TO : process.env.PAY_TO_ADDRESS)?.trim() || "";
+export const payToVar = (n: Network) => (CHAINS[n].kind === "hedera" ? "HEDERA_PAY_TO" : "PAY_TO_ADDRESS");
+export const hasPayTo = (n: Network) => PAY_TO_RE[CHAINS[n].kind].test(payToRaw(n));
+export function payToFor(n: Network): string {
+  if (!hasPayTo(n)) {
+    const want = CHAINS[n].kind === "hedera" ? "a 0.0.x Hedera account" : "a 0x EVM address";
+    throw new Error(`${payToVar(n)} is not set to ${want} (needed for ${CHAINS[n].label})`);
+  }
+  return payToRaw(n);
+}
+
 /**
  * Which chains this deployment sells on, and how a URL's chain segment becomes one.
  *
@@ -10,7 +28,9 @@ import { CHAINS, NETWORKS, apiPath, isNetwork, networkOfSlug, type Network } fro
  */
 
 /**
- * Defaults to every configured chain; X402_NETWORKS narrows it to a comma-separated subset.
+ * Defaults to every chain whose pay-to is configured (so adding HEDERA_PAY_TO is what turns Hedera
+ * on, and a deploy without it keeps running on the EVM chains). X402_NETWORKS overrides with an
+ * explicit comma-separated list; a listed chain with no pay-to then fails loudly on first request.
  *
  * X402_NETWORK (singular) is the pre-multi-chain name and is deliberately IGNORED. It names a
  * single network in every old .env, so honouring it meant a deployment that added a chain never
@@ -25,7 +45,13 @@ export const ADVERTISED: Network[] = (() => {
     );
   }
   const want = (process.env.X402_NETWORKS || "").split(",").map((s) => s.trim()).filter(Boolean);
-  if (!want.length) return NETWORKS;
+  if (!want.length) {
+    const on = NETWORKS.filter(hasPayTo);
+    const off = NETWORKS.filter((n) => !hasPayTo(n));
+    if (off.length) console.warn(`[x402] Not advertising ${off.join(", ")}: ${[...new Set(off.map(payToVar))].join(" / ")} unset.`);
+    // Nothing configured at all: advertise everything so the first request names the missing var.
+    return on.length ? on : NETWORKS;
+  }
   const bad = want.filter((n) => !isNetwork(n));
   if (bad.length) throw new Error(`X402_NETWORKS has unknown network(s): ${bad.join(", ")}. Known: ${NETWORKS.join(", ")}`);
   const missing = NETWORKS.filter((n) => !want.includes(n));

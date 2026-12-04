@@ -3,7 +3,8 @@ import { wrapFetchWithPaymentFromConfig, decodePaymentResponseHeader } from "@x4
 import { decodePaymentRequiredHeader } from "@x402/core/http";
 import { ExactEvmScheme } from "@x402/evm/exact/client";
 import type { WalletClient } from "viem";
-import { CHAINS, networkOfChainId, type Network } from "./chains";
+import type { ClientHederaSigner } from "@x402/hedera";
+import { CHAINS, networkOfChainId, type EvmNetwork, type Network } from "./chains";
 
 export type PayEvent =
   | { kind: "request"; url: string; method: string; paid: boolean }
@@ -53,7 +54,7 @@ export function platformSigner(address: `0x${string}`): PaySigner {
  * Browser x402 client: signer -> EIP-3009 signature -> retried request.
  * The signer only signs typed data; the facilitator pays gas.
  */
-export function createPaidFetch(payer: PaySigner, network: Network, onEvent: (e: PayEvent) => void, maxAmountPerPayment = "250000") {
+export function createPaidFetch(payer: PaySigner, network: EvmNetwork, onEvent: (e: PayEvent) => void, maxAmountPerPayment = "250000") {
   const signer = {
     address: payer.address,
     async signTypedData(m: TypedData) {
@@ -64,7 +65,21 @@ export function createPaidFetch(payer: PaySigner, network: Network, onEvent: (e:
     },
   };
 
-  const tracingFetch: typeof fetch = async (input, init) => {
+  const tracingFetch = tracing(onEvent);
+
+  // Only the chosen chain is registered: the 402 offers both, and this is what makes the
+  // user's pick binding rather than letting the SDK settle on whichever it tries first.
+  return wrapFetchWithPaymentFromConfig(tracingFetch, {
+    schemes: [{ network, client: new ExactEvmScheme(signer) }],
+    spendControls: {
+      allowedAssets: [{ network, asset: CHAINS[network].asset.address, maxAmountPerPayment }],
+    },
+  });
+}
+
+/** fetch that reports each request/response (and the decoded 402 terms) to the playground log. */
+function tracing(onEvent: (e: PayEvent) => void): typeof fetch {
+  return async (input, init) => {
     const req = new Request(input, init);
     const paid = req.headers.has("PAYMENT-SIGNATURE") || req.headers.has("X-PAYMENT");
     onEvent({ kind: "request", url: req.url, method: req.method, paid });
@@ -82,13 +97,32 @@ export function createPaidFetch(payer: PaySigner, network: Network, onEvent: (e:
     return res;
   };
 
-  // Only the chosen chain is registered: the 402 offers both, and this is what makes the
-  // user's pick binding rather than letting the SDK settle on whichever it tries first.
-  return wrapFetchWithPaymentFromConfig(tracingFetch, {
-    schemes: [{ network, client: new ExactEvmScheme(signer) }],
-    spendControls: {
-      allowedAssets: [{ network, asset: CHAINS[network].asset.address, maxAmountPerPayment }],
+}
+
+/**
+ * Hedera x402 client: WalletConnect wallet signs a TransferTransaction naming the facilitator as
+ * fee payer. `asset` is the one the user picked (USDC or HBAR): only it is allowlisted, so the
+ * pick is binding even though the 402 offers both. Lazy: pulls in @x402/hedera only when used.
+ */
+export async function createHederaPaidFetch(
+  signer: ClientHederaSigner,
+  network: Network,
+  onEvent: (e: PayEvent) => void,
+  asset: { address: string; maxAmountPerPayment: string },
+) {
+  const { ExactHederaScheme } = await import("@x402/hedera/exact/client");
+  const traced: ClientHederaSigner = {
+    accountId: signer.accountId,
+    async createPartiallySignedTransferTransaction(req) {
+      onEvent({ kind: "signing", amount: String(req.amount), payTo: String(req.payTo) });
+      const tx = await signer.createPartiallySignedTransferTransaction(req);
+      onEvent({ kind: "signed" });
+      return tx;
     },
+  };
+  return wrapFetchWithPaymentFromConfig(tracing(onEvent), {
+    schemes: [{ network, client: new ExactHederaScheme(traced) }],
+    spendControls: { allowedAssets: [{ network, asset: asset.address, maxAmountPerPayment: asset.maxAmountPerPayment }] },
   });
 }
 

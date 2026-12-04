@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 
 process.env.PAY_TO_ADDRESS ||= "0x000000000000000000000000000000000000dEaD";
+process.env.HEDERA_PAY_TO ||= "0.0.12345";
 
 async function main() {
   const { paid } = await import("../lib/x402");
@@ -14,17 +15,60 @@ async function main() {
   // Prices: exact base units from the spec.
   assert.deepEqual(PRICES, { search: "10000", fetch: "15000", agent: "50000", research: "200000", browser: "30000", datasets: "20000" });
 
-  // Route config: the chain comes from the URL, so each route quotes EXACTLY ONE asset — its
-  // own. Quoting a chain the caller did not ask for is the bug this guards.
-  const { CHAINS, NETWORKS, MIN_PAYMENT, apiPath, networkOfSlug } = await import("../lib/chains");
-  const { ADVERTISED } = await import("../lib/chain-guard");
-  for (const n of ADVERTISED) {
-    const cfg = paid("search", "t", n);
+  // Route config: the chain comes from the URL, so each route quotes ONLY its own chain — one
+  // asset on EVM, USDC then HBAR on Hedera. Quoting a chain the caller did not ask for is the bug
+  // this guards.
+  const { CHAINS, NETWORKS, EVM_NETWORKS, MIN_PAYMENT, apiPath, networkOfSlug, explorerTx, explorerAddress, assetsOf } = await import("../lib/chains");
+  const { ADVERTISED, payToFor } = await import("../lib/chain-guard");
+  const { toTinybars, HBAR_MIN_TINYBARS } = await import("../lib/pricing");
+  assert.deepEqual(ADVERTISED, NETWORKS, "every chain with a pay-to must be advertised");
+  type Price = { asset: string; amount: string; extra?: unknown };
+  const ctx = (body?: unknown) => ({ adapter: { getBody: async () => body } }) as never;
+  const prices = async (product: Parameters<typeof paid>[0], n: (typeof NETWORKS)[number], body?: unknown) => {
+    const cfg = paid(product, "t", n);
     const opts = Array.isArray(cfg.accepts) ? cfg.accepts : [cfg.accepts];
-    assert.equal(opts.length, 1, `${n} must quote exactly one asset`);
-    assert.equal(opts[0].network, n);
-    assert.equal(opts[0].scheme, "exact");
-    assert.deepEqual(opts[0].price, { asset: CHAINS[n].asset.address, amount: "10000", extra: CHAINS[n].asset.extra });
+    for (const o of opts) {
+      assert.equal(o.network, n);
+      assert.equal(o.scheme, "exact");
+      assert.equal(o.payTo, payToFor(n));
+    }
+    return Promise.all(opts.map(async (o) => (typeof o.price === "function" ? await o.price(ctx(body)) : o.price) as Price));
+  };
+  for (const n of ADVERTISED) {
+    const got = await prices("search", n);
+    const c = CHAINS[n];
+    if (c.kind === "evm") assert.deepEqual(got, [{ asset: c.asset.address, amount: "10000", extra: c.asset.extra }], `${n} must quote exactly one asset`);
+    else
+      assert.deepEqual(got, [
+        { asset: "0.0.429274", amount: "10000" }, // USDC first: a "$" price never selects HBAR, and most payers hold USDC
+        { asset: "0.0.0", amount: toTinybars("10000") },
+      ]);
+  }
+
+  // Hedera: HBAR at the fixed rate, dynamic prices on both assets, the 0.01 HBAR floor, 0.0.x pay-to.
+  const H = "hedera:testnet" as const;
+  assert.equal(toTinybars("10000", 5), "5000000"); // $0.01 at 5 HBAR/USD = 0.05 HBAR
+  assert.equal(toTinybars("10000", 0.5), String(HBAR_MIN_TINYBARS)); // clamped up to 0.01 HBAR
+  assert.throws(() => toTinybars("10000", 0));
+  assert.deepEqual(
+    (await prices("research", H, { query: "q", mode: "max" })).map((p) => p.amount),
+    ["500000", toTinybars("500000")],
+  );
+  assert.deepEqual(
+    (await prices("datasets", H, { prompt: "p", target_rows: 25 })).map((p) => p.amount),
+    ["500000", toTinybars("500000")],
+  );
+  assert.deepEqual(assetsOf(H).map((a) => a.symbol), ["USDC", "HBAR"]);
+  assert.equal(apiPath(H, "/v1/search"), "/api/hedera/v1/search");
+  assert.equal(explorerTx("0.0.11722455@1765000000.123456789", H), "https://hashscan.io/testnet/transaction/0.0.11722455@1765000000.123456789");
+  assert.equal(explorerAddress("0.0.12345", H), "https://hashscan.io/testnet/account/0.0.12345");
+  assert.match(explorerTx("0xabc", "eip155:5042002"), /\/tx\/0xabc$/);
+  for (const bad of ["0x000000000000000000000000000000000000dEaD", "12345", "0.0.", "0.0.12345 ", "1.2.3"]) {
+    const prev = process.env.HEDERA_PAY_TO;
+    process.env.HEDERA_PAY_TO = bad;
+    if (bad === "0.0.12345 ") assert.equal(payToFor(H), "0.0.12345"); // trimmed, not rejected
+    else assert.throws(() => payToFor(H), /HEDERA_PAY_TO/, `accepted ${JSON.stringify(bad)}`);
+    process.env.HEDERA_PAY_TO = prev;
   }
 
   // Slug <-> network round trip, and the composed public path.
@@ -159,7 +203,7 @@ async function main() {
   // ordinary wallet on that same chain. Run per network, because the whole risk here is signing
   // one chain's payment under another chain's EIP-712 domain.
   const sigs = new Map<string, string>();
-  for (const n of NETWORKS) {
+  for (const n of EVM_NETWORKS) {
     const c = CHAINS[n];
     const reqs = { scheme: "exact", network: n, asset: c.asset.address, amount: "50000", payTo: shop, maxTimeoutSeconds: 300, extra: c.asset.extra };
     let captured: { primaryType: string; message: Record<string, unknown> } | null = null;
@@ -175,13 +219,15 @@ async function main() {
   }
   // Same payment, different chain => different signature. This is what makes cross-chain replay
   // impossible, and it only holds because chainId is inside the domain.
-  assert.equal(new Set(sigs.values()).size, NETWORKS.length, "signatures collide across chains");
+  assert.equal(new Set(sigs.values()).size, EVM_NETWORKS.length, "signatures collide across chains");
 
   const base = { to: shop, value: "50000", validAfter: "0", validBefore: String(Math.floor(Date.now() / 1000) + 300), nonce: "0x" + "ab".repeat(32), network: NETWORKS[0] };
   assert.ok("error" in w.checkAuthorization({ ...base, to: "0x1111111111111111111111111111111111111111" }, acct.address, shop)); // other recipient
   assert.ok("error" in w.checkAuthorization({ ...base, value: "999999999" }, acct.address, shop)); // over cap
   assert.ok("error" in w.checkAuthorization({ ...base, validBefore: "99999999999" }, acct.address, shop)); // too long-lived
   assert.ok("error" in w.checkAuthorization({ ...base, nonce: "0x12" }, acct.address, shop));
+  // Hedera is a known chain the custodial EVM key must still refuse: it can't sign a Hedera transfer.
+  assert.match(String((w.checkAuthorization({ ...base, network: "hedera:testnet" }, acct.address, shop) as { error?: string }).error), /EVM/);
   // An unknown chain must be refused outright, never signed under some other chain's domain.
   assert.ok("error" in w.checkAuthorization({ ...base, network: "eip155:1" }, acct.address, shop));
   assert.ok("error" in w.checkAuthorization({ ...base, network: "" }, acct.address, shop));
@@ -248,14 +294,20 @@ async function main() {
       assert.equal(res402.status, 402, `${u} should be 402`);
       const pr = decodePaymentRequiredHeader(res402.headers.get("payment-required") ?? "");
       assert.equal(pr.x402Version, 2);
-      assert.equal(pr.accepts.length, 1, `${u} must quote exactly one chain`);
+      const c = CHAINS[n];
+      assert.deepEqual(pr.accepts.map((a) => a.asset), assetsOf(n).map((a) => a.address), `${u} must quote only ${c.label}'s assets`);
+      for (const a of pr.accepts) assert.equal(a.network, n, `${u} quoted ${a.network}`);
       lastReq = pr;
       acc = pr.accepts[0];
-      const c = CHAINS[n];
-      assert.equal(acc.network, n, `${u} quoted ${acc.network}`);
-      assert.equal(acc.asset.toLowerCase(), c.asset.address.toLowerCase());
-      assert.deepEqual(acc.extra, c.asset.extra, `${n} advertises the wrong EIP-712 domain`);
-      assert.match(acc.payTo, /^0x[0-9a-fA-F]{40}$/);
+      if (c.kind === "evm") {
+        assert.equal(acc.asset.toLowerCase(), c.asset.address.toLowerCase());
+        assert.deepEqual(acc.extra, c.asset.extra, `${n} advertises the wrong EIP-712 domain`);
+        assert.match(acc.payTo, /^0x[0-9a-fA-F]{40}$/);
+      } else {
+        // Copied from the facilitator's /supported by the resource server; without it no payer can sign.
+        for (const a of pr.accepts) assert.match(String((a.extra as { feePayer?: unknown })?.feePayer), /^0\.0\.\d+$/, `${u} lacks extra.feePayer`);
+        assert.match(acc.payTo, /^0\.0\.\d+$/);
+      }
     }
     // The pre-multi-chain path is gone and must say so rather than quoting a chain.
     const gone = await fetch(`${live}/api/v1/search?query=x402`);

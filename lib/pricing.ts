@@ -45,3 +45,17 @@ export const ENDPOINTS: {
   { id: "datasets", product: "datasets", method: "POST", path: "/v1/datasets", title: "Datasets", description: "Structured dataset filled from the web", priceNote: "per target row" },
   { id: "browser", product: "browser", method: "POST", path: "/v1/browser", title: "Browser", description: "Remote browser session (CDP)" },
 ];
+
+/**
+ * HBAR price of a USD-denominated quote (6-decimal base units in, tinybars out).
+ * ponytail: fixed rate from NEXT_PUBLIC_HEDERA_HBAR_PER_USD (public so the playground quotes what the server charges), no price oracle; it drifts with the market, so
+ * update the env (or add an oracle) before relying on HBAR revenue.
+ * Clamped up to the facilitator's 0.01 HBAR floor (`amount_below_minimum`).
+ */
+export const HBAR_MIN_TINYBARS = BigInt(1_000_000);
+export function toTinybars(usdBase: string, hbarPerUsd = Number(process.env.NEXT_PUBLIC_HEDERA_HBAR_PER_USD || 5)): string {
+  if (!(hbarPerUsd > 0)) throw new Error("NEXT_PUBLIC_HEDERA_HBAR_PER_USD must be a positive number");
+  // usdBase/1e6 USD × rate HBAR/USD × 1e8 tinybars/HBAR = usdBase × rate × 100
+  const tinybars = BigInt(Math.round(Number(usdBase) * hbarPerUsd * 100));
+  return String(tinybars < HBAR_MIN_TINYBARS ? HBAR_MIN_TINYBARS : tinybars);
+}

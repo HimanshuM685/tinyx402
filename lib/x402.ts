@@ -2,7 +2,8 @@ import "server-only";
 /**
  * x402 v2 payment middleware for every /api/v1 route. Nothing here moves money directly:
  *   1. unpaid request      -> withX402 replies 402 + PAYMENT-REQUIRED (built by paid())
- *   2. client signs EIP-3009 TransferWithAuthorization off-chain, retries with PAYMENT-SIGNATURE
+ *   2. client signs off-chain (EVM: EIP-3009 TransferWithAuthorization; Hedera: a TransferTransaction
+ *      naming the facilitator as fee payer), retries with PAYMENT-SIGNATURE
  *   3. facilitator /verify -> the HTTPFacilitatorClient for that payment's chain (see below)
  *   4. handler runs        -> TinyFish call
  *   5. facilitator /settle -> only when the handler returned status < 400; facilitator pays gas
@@ -12,14 +13,15 @@ import "server-only";
  */
 import { NextRequest, NextResponse } from "next/server";
 import { withX402, NextAdapter, x402ResourceServer } from "@x402/next";
-import { HTTPFacilitatorClient, x402HTTPResourceServer, type RouteConfig } from "@x402/core/server";
+import { HTTPFacilitatorClient, x402HTTPResourceServer, type RouteConfig, type HTTPRequestContext } from "@x402/core/server";
 import { decodePaymentResponseHeader } from "@x402/core/http";
 import { ExactEvmScheme } from "@x402/evm/exact/server";
+import { ExactHederaScheme } from "@x402/hedera/exact/server";
 import { bazaarResourceServerExtension, declareDiscoveryExtension } from "@x402/extensions/bazaar";
 import { z } from "zod";
 import { CHAINS, type Network } from "./chains";
-import { ADVERTISED, facilitatorUrlFor, resolveChain, type ChainCtx, type RouteCtx } from "./chain-guard";
-import { PRICES, quote, type Product } from "./pricing";
+import { ADVERTISED, facilitatorUrlFor, payToFor, resolveChain, type ChainCtx, type RouteCtx } from "./chain-guard";
+import { PRICES, quote, toTinybars, type Product } from "./pricing";
 
 import { rateLimit } from "./ratelimit";
 import { recordRun } from "./db";
@@ -28,8 +30,7 @@ import { issues, SearchQuery, FetchBody, AgentBody, ResearchBody, DatasetBody, B
 import { DEFAULTS, buildRequest, type Id } from "./playground";
 import { upstreamFailure, UpstreamError } from "./tinyfish";
 
-const payTo = process.env.PAY_TO_ADDRESS || "";
-
+const SITE = process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000";
 
 // One client per distinct URL. The resource server fetches /supported from each and routes
 // verify/settle by the network in the payment payload, so no dispatch logic belongs here.
@@ -40,7 +41,7 @@ export const facilitators = [...new Set(ADVERTISED.map(facilitatorUrlFor))].map(
 );
 
 export const server = ADVERTISED.reduce(
-  (s, n) => s.register(n, new ExactEvmScheme()),
+  (s, n) => s.register(n, CHAINS[n].kind === "hedera" ? new ExactHederaScheme() : new ExactEvmScheme()),
   new x402ResourceServer(facilitators),
 ).registerExtension(bazaarResourceServerExtension); // Bazaar discovery: method + route enrichment
 
@@ -80,34 +81,42 @@ type PaymentOption = Extract<RouteConfig["accepts"], unknown[]>[number];
 
 /**
  * Route config for one product on ONE chain. The chain comes from the URL (/api/arc/v1/...), so a
- * 402 quotes exactly one asset and a caller can never be surprised by which chain it must pay on.
+ * caller can never be surprised by which chain it must pay on.
  *
- * `extra` must come from the registry: Whitechain USDT signs under version "1", Arc USDC under
- * "2", and a shared literal is the classic way to make one chain's signatures unverifiable.
+ * EVM: one asset, and `extra` (the EIP-712 domain) must come from the registry: Whitechain USDT
+ * signs under version "1", Arc USDC under "2", and a shared literal makes one chain unverifiable.
+ * Hedera: USDC first, then HBAR at a fixed rate; no `extra` — the resource server fills in
+ * `extra.feePayer` from the facilitator's /supported.
  */
 export function paid(product: Product, description: string, network: Network, stream = false): RouteConfig {
   const id: Id = stream ? "agent-sse" : product;
-  if (!/^0x[0-9a-fA-F]{40}$/.test(payTo)) throw new Error("PAY_TO_ADDRESS is not set to a valid EVM address");
-  const { asset } = CHAINS[network];
-  const accepts: PaymentOption = {
-    scheme: "exact",
-    network,
-    payTo,
-    price: DYNAMIC.includes(product)
-      ? // research mode / dataset row count change the price; quoted from the request body
-        async (ctx) => ({
-          asset: asset.address,
-          amount: quote(product, await ctx.adapter.getBody?.()),
-          extra: asset.extra,
-        })
-      : { asset: asset.address, amount: PRICES[product], extra: asset.extra },
-    maxTimeoutSeconds: 300,
-  };
+  const payTo = payToFor(network); // throws if this chain's pay-to is unset or malformed
+  const c = CHAINS[network];
+  // research mode / dataset row count change the price; quoted from the request body
+  const usd = DYNAMIC.includes(product)
+    ? async (ctx: HTTPRequestContext) => quote(product, await ctx.adapter.getBody?.())
+    : async (_ctx: HTTPRequestContext) => PRICES[product];
+  const option = (price: PaymentOption["price"]): PaymentOption => ({ scheme: "exact", network, payTo, price, maxTimeoutSeconds: 300 });
+
+  const accepts: PaymentOption[] =
+    c.kind === "hedera"
+      ? [
+          option(async (ctx) => ({ asset: c.asset.address, amount: await usd(ctx) })),
+          ...c.altAssets.map((a) => option(async (ctx) => ({ asset: a.address, amount: toTinybars(await usd(ctx)) }))),
+        ]
+      : [
+          option(
+            DYNAMIC.includes(product)
+              ? async (ctx) => ({ asset: c.asset.address, amount: await usd(ctx), extra: c.asset.extra })
+              : { asset: c.asset.address, amount: PRICES[product], extra: c.asset.extra },
+          ),
+        ];
   return {
-    accepts,
+    accepts: accepts.length === 1 ? accepts[0] : accepts,
     description,
     mimeType: stream ? "text/event-stream" : "application/json",
     serviceName: "tinyx402",
+    iconUrl: `${SITE}/icon.svg`,
     tags: TAGS[id],
     extensions: discovery(id),
   };
@@ -149,8 +158,9 @@ export function paidRoute(product: Product, description: string, handler: Handle
         amount: quote(product, input),
         payer: settle?.payer,
         txHash: settle?.transaction,
-        // quote() is right only because every chain is priced identically in base units
-        // (both assets are 6 decimals; selftest asserts it). The asset is derivable from network.
+        // quote() is the USD price in 6-decimal base units, identical on every chain (every primary
+        // asset is 6 decimals; selftest asserts it). ponytail: an HBAR payment on Hedera is logged
+        // at its USD price, not in tinybars — add an asset column if HBAR volume matters.
         // Fall back to the URL's chain, never a placeholder: an unrecognised value is remapped to
         // the legacy chain downstream, which would show an Arc payment as Whitechain USDT.
         network: settle?.network ?? chain.network,
@@ -270,7 +280,9 @@ export function paidStream<T>(
       if (settle.success) {
         recordRun({
           endpoint: req.nextUrl.pathname,
-          amount: result.paymentRequirements.amount,
+          // USD base units, like paidRoute: on Hedera the paid asset may be HBAR (tinybars),
+          // which the run log would otherwise display as USDC.
+          amount: quote(product, input),
           payer: settle.payer,
           txHash: settle.transaction,
           network: settle.network,
