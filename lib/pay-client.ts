@@ -51,6 +51,27 @@ export function platformSigner(address: `0x${string}`): PaySigner {
 }
 
 /**
+ * Google-login platform wallet on Hedera: the same key owns a 0.0.x account. The server builds and
+ * signs the TransferTransaction (payTo, asset, cap and fee payer are checked there, see
+ * lib/hedera-account.ts); the browser only names the terms the 402 asked for.
+ */
+export function platformHederaSigner(accountId: string): ClientHederaSigner {
+  return {
+    accountId,
+    async createPartiallySignedTransferTransaction(req) {
+      const res = await fetch("/api/wallet/sign-hedera", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ network: req.network, asset: req.asset, amount: String(req.amount), payTo: req.payTo, feePayer: req.extra?.feePayer }),
+      });
+      const out = await res.json().catch(() => ({}));
+      if (!res.ok || !out.transaction) throw new Error(out.error || `Platform wallet signing failed (HTTP ${res.status})`);
+      return out.transaction;
+    },
+  };
+}
+
+/**
  * Browser x402 client: signer -> EIP-3009 signature -> retried request.
  * The signer only signs typed data; the facilitator pays gas.
  */

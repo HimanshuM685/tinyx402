@@ -25,5 +25,7 @@ export const wallets = pgTable("wallets", {
   userId: text("user_id").primaryKey(),
   address: text("address").notNull().unique(),
   encryptedKey: text("encrypted_key").notNull(),
+  // The same secp256k1 key also owns a Hedera account (lib/hedera-account.ts). Null until created.
+  hederaAccountId: text("hedera_account_id").unique(),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });

@@ -5,11 +5,18 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAccount, useReadContract } from "wagmi";
 import { ConnectButton, useConnectModal } from "@rainbow-me/rainbowkit";
 import { authClient } from "@/lib/auth/client";
-import { CHAINS, EVM_NETWORKS, formatAmount, type EvmNetwork } from "@/lib/chains";
+import { CHAINS, EVM_NETWORKS, NETWORKS, explorerAddress, formatAmount, type EvmNetwork } from "@/lib/chains";
+import { hederaBalances } from "@/lib/hedera-wallet";
 import { erc20Abi } from "@/lib/wagmi";
 import { CopyButton } from "./copy-button";
 
-export type PlatformWallet = { user: { name: string; email: string; image?: string | null }; address: `0x${string}`; maxPerPayment: string };
+export type PlatformWallet = {
+  user: { name: string; email: string; image?: string | null };
+  address: `0x${string}`;
+  /** Hedera account owned by the same key; null when this deployment has no Hedera operator. */
+  hedera: { accountId: string } | null;
+  maxPerPayment: string;
+};
 type WalletState = { wallet: PlatformWallet | null; authEnabled: boolean; error?: string };
 
 const KEY = ["platform-wallet"];
@@ -159,7 +166,7 @@ export function GetStarted({ label = "Get started", className }: { label?: strin
           {error && <p role="alert" className="mt-3 rounded-lg bg-danger/10 px-3 py-2 text-xs text-danger">{error}</p>}
 
           <ul className="mt-5 space-y-1.5 border-t border-line pt-4 text-xs text-muted">
-            {authEnabled && <li><span className="text-ink">Google</span> creates one wallet that works on every EVM chain (Arc, Whitechain). No extension, no pop-ups when you pay.</li>}
+            {authEnabled && <li><span className="text-ink">Google</span> creates one wallet: an address for Arc and Whitechain, plus a Hedera account. No extension, no pop-ups when you pay.</li>}
             <li><span className="text-ink">Wallet</span>: MetaMask, Rabby, Brave, Coinbase or any browser wallet. Hedera uses HashPack, connected in the playground.</li>
             <li>
               Agents and scripts need neither. Call the API with x402 directly. <Link href="/docs/authentication" className="text-accent hover:underline" onClick={() => ref.current?.close()}>How</Link>
@@ -193,6 +200,42 @@ function Balance({ address, network }: { address: `0x${string}`; network: EvmNet
   );
 }
 
+const HEDERA_NET = NETWORKS.find((n) => CHAINS[n].kind === "hedera");
+
+/** The Hedera side of the platform wallet: id, balances, and where to send USDC. */
+function HederaAccount({ accountId }: { accountId: string }) {
+  const bal = useQuery({ queryKey: ["hedera-balances", accountId], queryFn: () => hederaBalances(accountId) });
+  if (!HEDERA_NET) return null;
+  const c = CHAINS[HEDERA_NET];
+  // Auto-associating account: no USDC row yet means nothing received yet, i.e. 0.
+  const usdc = bal.data ? (bal.data.usdc ?? BigInt(0)) : undefined;
+  return (
+    <div className="mt-2 border-t border-line pt-2">
+      <p className="flex items-center justify-between gap-2 text-xs text-muted">
+        {c.label} account
+        <span className="flex items-center gap-1.5 font-mono text-ink">
+          <a href={explorerAddress(accountId, HEDERA_NET)} target="_blank" rel="noreferrer" className="hover:underline">{accountId}</a>
+          <CopyButton text={accountId} />
+        </span>
+      </p>
+      <p className="mt-1 flex items-baseline justify-between gap-2 font-mono text-xs">
+        <span className="text-muted">{c.asset.symbol}</span>
+        <span>{usdc === undefined ? "–" : formatAmount(usdc, HEDERA_NET)}</span>
+      </p>
+      <p className="mt-1 flex items-baseline justify-between gap-2 font-mono text-xs">
+        <span className="text-muted">HBAR</span>
+        <span>{bal.data?.hbar === undefined ? "–" : formatAmount(bal.data.hbar, HEDERA_NET, 8)}</span>
+      </p>
+      {usdc === BigInt(0) && (
+        <p className="mt-2 rounded-md bg-accent-soft/60 px-2 py-1.5 text-xs">
+          Send <strong>USDC on Hedera Testnet</strong> to <span className="font-mono">{accountId}</span> to pay on Hedera.{" "}
+          <a href="https://faucet.circle.com" target="_blank" rel="noreferrer" className="text-accent underline">faucet.circle.com</a> → Hedera Testnet → paste this id. No HBAR needed.
+        </p>
+      )}
+    </div>
+  );
+}
+
 function AccountChip({ w }: { w: PlatformWallet }) {
   const qc = useQueryClient();
   const [signOutError, setSignOutError] = useState("");
@@ -207,7 +250,7 @@ function AccountChip({ w }: { w: PlatformWallet }) {
         <p className="truncate font-medium">{w.user.name}</p>
         <p className="truncate text-xs text-muted">{w.user.email}</p>
         <div className="mt-3 rounded-lg bg-surface-2 p-3">
-          <p className="text-xs text-muted">Your wallet · same address on every EVM chain</p>
+          <p className="text-xs text-muted">Your wallet · one key: this address on EVM chains, plus a Hedera account</p>
           <p className="mt-1 flex items-center justify-between gap-2 font-mono text-xs">
             {short(w.address)} <CopyButton text={w.address} />
           </p>
@@ -216,6 +259,7 @@ function AccountChip({ w }: { w: PlatformWallet }) {
               <Balance key={n} address={w.address} network={n} />
             ))}
           </div>
+          {w.hedera && <HederaAccount accountId={w.hedera.accountId} />}
         </div>
         <Link href="/docs/networks#getting-test-funds" className="mt-3 block text-xs text-accent hover:underline">
           Get test funds

@@ -232,6 +232,41 @@ async function main() {
   assert.ok("error" in w.checkAuthorization({ ...base, network: "eip155:1" }, acct.address, shop));
   assert.ok("error" in w.checkAuthorization({ ...base, network: "" }, acct.address, shop));
 
+  // Platform wallet on Hedera: the same secp256k1 key owns a 0.0.x account (EVM alias = the 0x
+  // address), and the server-built transfer pays exactly payTo, from the user, naming the fee payer.
+  {
+    const ha = await import("../lib/hedera-account");
+    const { Transaction, TransferTransaction } = await import("@hiero-ledger/sdk");
+    const hk = ha.userHederaKey(pk);
+    assert.equal(`0x${hk.publicKey.toEvmAddress()}`.toLowerCase(), acct.address.toLowerCase(), "Hedera key must alias the user's 0x address");
+    const H = "hedera:testnet";
+    const ok = { network: H, asset: "0.0.429274", amount: "10000", payTo: "0.0.12345", feePayer: "0.0.11722455" };
+    const chk = ha.checkHederaAuthorization(ok, "0.0.12345", "0.0.11722455");
+    assert.ok(!("error" in chk), "error" in chk ? chk.error : "");
+    const refuse = (patch: Partial<typeof ok>, why: RegExp) =>
+      assert.match(String((ha.checkHederaAuthorization({ ...ok, ...patch }, "0.0.12345", "0.0.11722455") as { error?: string }).error), why);
+    refuse({ payTo: "0.0.666" }, /HEDERA_PAY_TO/);
+    refuse({ feePayer: "0.0.666" }, /fee payer/);
+    refuse({ asset: "0.0.999999" }, /asset/);
+    refuse({ amount: String(w.MAX_PLATFORM_PAYMENT + BigInt(1)) }, /amount/);
+    refuse({ asset: "0.0.0", amount: String(BigInt(toTinybars(String(w.MAX_PLATFORM_PAYMENT))) + BigInt(1)) }, /amount/);
+    refuse({ amount: "0" }, /amount/);
+    refuse({ amount: "1.5" }, /integer/);
+    refuse({ network: "eip155:5042002" }, /Hedera/);
+    assert.ok(!("error" in ha.checkHederaAuthorization({ ...ok, asset: "0.0.0", amount: toTinybars("10000") }, "0.0.12345", "0.0.11722455")));
+
+    const b64 = await ha.buildSignedTransfer(hk, "0.0.4242", chk as Exclude<typeof chk, { error: string }>);
+    const tx = Transaction.fromBytes(Buffer.from(b64, "base64"));
+    assert.ok(tx instanceof TransferTransaction, "must be a plain TransferTransaction");
+    assert.equal(tx.transactionId!.accountId!.toString(), "0.0.11722455", "transaction id must name the fee payer");
+    const moves = [...(tx as InstanceType<typeof TransferTransaction>).tokenTransfers].flatMap(([token, m]) =>
+      [...m].map(([who, amt]) => `${token}:${who}:${amt}`),
+    );
+    assert.deepEqual(moves.sort(), ["0.0.429274:0.0.12345:10000", "0.0.429274:0.0.4242:-10000"]);
+    assert.equal((tx as InstanceType<typeof TransferTransaction>).hbarTransfers.size, 0);
+    assert.ok(hk.publicKey.verifyTransaction(tx), "user's key must have signed it");
+  }
+
   // Wallet-unavailable hints: each cause must point at its own fix, never at "signed out".
   assert.match(w.walletErrorHint("DATABASE_URL is not set"), /DATABASE_URL/);
   assert.match(w.walletErrorHint('relation "wallets" does not exist'), /db:push/);

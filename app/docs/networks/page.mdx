@@ -100,6 +100,14 @@ await new TokenAssociateTransaction()
 
 In HashPack, the same thing is **Tokens → + → `0.0.429274`**.
 
+### Signed in with Google?
+
+You already have a Hedera account. The key behind your Google wallet's `0x` address also owns a Hedera account. It is created on-chain the first time you open the app, and its EVM alias is that same `0x` address. Its id (`0.0.x`) is in the account menu. It accepts USDC with **no association step**, so all you do is:
+
+1. Copy your `0.0.x` id from the account menu.
+2. Send **USDC on Hedera Testnet** to it, for example from [faucet.circle.com](https://faucet.circle.com) (choose Hedera Testnet and paste the id).
+3. In the [playground](/playground), pick Hedera and pay with the Google wallet. No pop-ups, and no HBAR needed.
+
 ## Arc: one balance, two interfaces
 
 The thing to get right on Arc. Its USDC is the native gas token *and* an ERC-20, through one balance read two ways:

@@ -16,7 +16,8 @@ No wallet extension? Click **Get started**, then **Continue with Google**. The f
 
 - It is a normal x402 payment: the same EIP-3009 signature, settled by the same facilitator.
 - The key is generated and held by this deployment, encrypted at rest. It can only sign payments to this deployment's `payTo`, on a chain this deployment allowlists, up to 5 per payment and valid for at most an hour. It can't send funds anywhere else. The chain is rebuilt server-side from that allowlist, so a request cannot steer a signature at another chain's token.
-- If you have both, **Pay from** switches between the Google wallet and your browser wallet.
+- The same key also gets a **Hedera account** (`0.0.x`, shown in the account menu). It is created on-chain for you, and its EVM alias is your `0x` address. To pay on Hedera, send **USDC on Hedera Testnet** to that `0.0.x` id. It needs no token association and no HBAR. See [Hedera](/docs/networks#signed-in-with-google).
+- If you have both, **Pay from** switches between the Google wallet and your browser wallet (HashPack on Hedera).
 - Google is only for this web app. The API itself never asks for a login (see [Authentication](/docs/authentication)).
 
 ### Fund it

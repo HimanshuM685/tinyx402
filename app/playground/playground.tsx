@@ -8,7 +8,7 @@ import { useNetwork } from "@/lib/use-network";
 import { NetworkPicker } from "@/components/network-picker";
 import { erc20Abi } from "@/lib/wagmi";
 import { WC_PROJECT_ID, connectHedera, hederaBalances, hederaSigner, restoreHedera, type HederaConnection } from "@/lib/hedera-wallet";
-import { createPaidFetch, createHederaPaidFetch, walletSigner, platformSigner, readSettlement, saveRun, type PayEvent, type Settlement } from "@/lib/pay-client";
+import { createPaidFetch, createHederaPaidFetch, walletSigner, platformSigner, platformHederaSigner, readSettlement, saveRun, type PayEvent, type Settlement } from "@/lib/pay-client";
 import { usePlatformWallet, GetStarted } from "@/components/account";
 import { CopyButton } from "@/components/copy-button";
 import { readSse } from "@/lib/sse";
@@ -54,23 +54,26 @@ export function Playground() {
   const cfg = network ? CHAINS[network] : null;
   const evm = cfg?.kind === "evm" ? cfg : null;
   const hedera = cfg?.kind === "hedera" ? cfg : null;
-  // Google platform wallet when signed in (unless the user picks their browser wallet). EVM only:
-  // it holds an EVM key, and Hedera needs a signed TransferTransaction from a 0.0.x account.
-  const onPlatform = !hedera && !!platform && (source === "platform" || !isConnected);
-  const payer = onPlatform ? platform.address : address;
-
   // Hedera: HashPack (or any Hedera WalletConnect wallet), USDC or HBAR.
   const [hconn, setHconn] = useState<HederaConnection | null>(null);
   const [hAsset, setHAsset] = useState(""); // asset address; "" = the chain's primary asset
   const [hError, setHError] = useState("");
+  // Google platform wallet when signed in (unless the user picks their browser wallet). On Hedera
+  // it pays from the 0.0.x account the same key owns, once that account exists.
+  const platformHedera = platform?.hedera ?? null;
+  const onPlatform = hedera
+    ? !!platformHedera && (source === "platform" || !hconn)
+    : !!platform && (source === "platform" || !isConnected);
+  const payer = onPlatform ? platform!.address : address;
+  const hederaAccount = hedera ? (onPlatform ? platformHedera!.accountId : hconn?.accountId) : undefined;
   useEffect(() => {
-    if (!hedera || hconn) return;
+    if (!hedera || hconn || onPlatform) return;
     restoreHedera().then((c) => c && setHconn(c)).catch(() => {});
-  }, [hedera, hconn]);
+  }, [hedera, hconn, onPlatform]);
   const hbal = useQuery({
-    queryKey: ["hedera-balances", hconn?.accountId],
-    queryFn: () => hederaBalances(hconn!.accountId),
-    enabled: !!hedera && !!hconn,
+    queryKey: ["hedera-balances", hederaAccount],
+    queryFn: () => hederaBalances(hederaAccount!),
+    enabled: !!hedera && !!hederaAccount,
   });
   const [id, setId] = useState<Id>("search");
   const [forms, setForms] = useState(DEFAULTS);
@@ -99,17 +102,21 @@ export function Playground() {
   // the 18-decimal view of the very same USDC the payment uses at 6 — shown only as a courtesy.
   const gas = useBalance({ address: payer, chainId: evm?.chain.id, query: { enabled: !!payer && !!evm } });
   const wrongChain = !!evm && !onPlatform && isConnected && chainId !== evm.chain.id;
-  const signer = hedera ? null : onPlatform ? platformSigner(platform.address) : wallet ? walletSigner(wallet) : null;
-  const ready = hedera ? !!hconn : !!signer;
+  const signer = hedera ? null : onPlatform ? platformSigner(platform!.address) : wallet ? walletSigner(wallet) : null;
+  const ready = hedera ? !!hederaAccount : !!signer;
   const req = useMemo(() => buildRequest(id, form), [id, form]);
   const usdPrice = quote(ep.product, "error" in req ? forms[id] : req.body);
   // What is actually paid: the chain's primary asset, or HBAR on Hedera if picked (tinybars).
   const unit = (hedera && assetsOf(network!).find((a) => a.address === hAsset)) || (cfg?.asset ?? { address: "", decimals: 6, symbol: "" });
   const payHbar = !!hedera && isHbarAsset(unit.address);
   const price = payHbar ? toTinybars(usdPrice) : usdPrice;
-  const funds = hedera ? (payHbar ? hbal.data?.hbar : (hbal.data?.usdc ?? undefined)) : (bal.data as bigint | undefined);
+  // Google wallets' Hedera accounts auto-associate (unlimited slots): no USDC row yet just means
+  // nothing received yet, i.e. 0 — not "not associated".
+  const hUsdc = hbal.data?.usdc ?? (onPlatform && hbal.isSuccess ? BigInt(0) : undefined);
+  const funds = hedera ? (payHbar ? hbal.data?.hbar : (hUsdc ?? undefined)) : (bal.data as bigint | undefined);
   // Only a successful mirror-node answer can say "not associated"; a failed one stays unknown.
-  const notAssociated = !!hedera && !payHbar && hbal.isSuccess && hbal.data.usdc === null;
+  const notAssociated = !!hedera && !onPlatform && !payHbar && hbal.isSuccess && hbal.data.usdc === null;
+  const needsFunding = !!hedera && onPlatform && !payHbar && hUsdc === BigInt(0);
   // The cap is entered in USD; on Hedera HBAR it is converted at the same fixed rate as prices.
   // Free text, so it can be "", "." or "abc" mid-typing: never let that reach BigInt.
   const capNum = Number(cap);
@@ -137,7 +144,7 @@ export function Playground() {
     let s: Settlement | null = null;
     try {
       const paidFetch = hedera
-        ? await createHederaPaidFetch(hederaSigner(hconn!), network, push, {
+        ? await createHederaPaidFetch(onPlatform ? platformHederaSigner(hederaAccount!) : hederaSigner(hconn!), network, push, {
             address: unit.address,
             maxAmountPerPayment: capBase,
           })
@@ -196,7 +203,7 @@ export function Playground() {
         network: isNetwork(s?.network) ? s.network : network,
         status,
         ms: Math.round(now() - started),
-        payer: s?.payer ?? (hedera ? hconn?.accountId : payer),
+        payer: s?.payer ?? (hedera ? hederaAccount : payer),
         tx: s?.transaction,
         input: req.body,
         output: body,
@@ -245,7 +252,7 @@ export function Playground() {
         </div>
 
         <div className="rounded-xl border border-line bg-surface p-4 text-sm">
-          {hedera && hconn && (
+          {hedera && hconn && !onPlatform && (
             <Row
               k="Hedera account"
               v={
@@ -270,7 +277,7 @@ export function Playground() {
               }
             />
           )}
-          {!hedera && platform && isConnected && (
+          {(hedera ? !!platformHedera && !!hconn : !!platform && isConnected) && (
             <Row
               k="Pay from"
               v={
@@ -286,8 +293,8 @@ export function Playground() {
               k="Google wallet"
               v={
                 <span className="flex items-center gap-1.5 font-mono text-xs">
-                  {platform.address.slice(0, 6)}…{platform.address.slice(-4)}
-                  <CopyButton text={platform.address} />
+                  {hedera ? platformHedera!.accountId : `${platform!.address.slice(0, 6)}…${platform!.address.slice(-4)}`}
+                  <CopyButton text={hedera ? platformHedera!.accountId : platform!.address} />
                 </span>
               }
             />
@@ -335,17 +342,25 @@ export function Playground() {
               {hconn?.accountId} is not associated with {hedera!.asset.symbol} {hedera!.asset.address}, so it can&apos;t hold or pay it. Associate it in HashPack (Tokens → +), or pay with {hedera!.altAssets.map((a) => a.symbol).join(" / ")}.
             </p>
           )}
-          {hedera && hconn && hbal.isError && <p className="mt-2 text-xs text-warn">Couldn&apos;t read balances from the Hedera mirror node; you can still run.</p>}
+          {needsFunding && (
+            <p className="mt-2 rounded-lg border border-accent/30 bg-accent-soft/60 px-3 py-2 text-xs">
+              Your Google wallet&apos;s Hedera account <span className="font-mono">{hederaAccount}</span> has no USDC yet. Send{" "}
+              <strong>USDC on Hedera Testnet</strong> to it — e.g. from{" "}
+              <a href="https://faucet.circle.com" target="_blank" rel="noreferrer" className="text-accent underline">faucet.circle.com</a> (choose Hedera Testnet,
+              paste this id). No HBAR needed: the facilitator pays the fee.
+            </p>
+          )}
+          {hedera && hederaAccount && hbal.isError && <p className="mt-2 text-xs text-warn">Couldn&apos;t read balances from the Hedera mirror node; you can still run.</p>}
           {lowBalance && cfg && <p className="mt-2 text-xs text-danger">Not enough test {unit.symbol}. {cfg.faucet.note}</p>}
         </div>
 
-        {hedera && !WC_PROJECT_ID ? (
+        {hedera && !onPlatform && !WC_PROJECT_ID ? (
           <div className="rounded-lg border border-line bg-surface-2 px-4 py-3 text-xs text-muted">
             Paying on Hedera from the browser needs a WalletConnect project ID on this deployment. Scripts and agents can still pay:{" "}
             <code className="font-mono text-ink">NETWORK={network} HEDERA_ACCOUNT_ID=0.0.x HEDERA_PRIVATE_KEY=… pnpm pay search &quot;x402&quot;</code> ·{" "}
             <a href="/docs/networks#hedera" className="text-accent hover:underline">Hedera guide</a>
           </div>
-        ) : hedera && !hconn ? (
+        ) : hedera && !onPlatform && !hconn ? (
           <div className="flex flex-col gap-2">
             <button
               onClick={() => {
@@ -356,7 +371,11 @@ export function Playground() {
             >
               Connect HashPack
             </button>
-            <p className="text-xs text-muted">Any Hedera wallet that supports WalletConnect works. The account must be associated with the token it pays in.</p>
+            <p className="text-xs text-muted">
+              Any Hedera wallet that supports WalletConnect works. The account must be associated with the token it pays in.
+              {platform && !platformHedera && " Your Google wallet's Hedera account isn't available on this deployment."}
+              {!platform && " Or sign in with Google: you get a Hedera account automatically."}
+            </p>
             {hError && <p role="alert" className="text-xs text-danger">{hError}</p>}
           </div>
         ) : !ready ? (

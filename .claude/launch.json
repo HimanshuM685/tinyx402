@@ -16,6 +16,13 @@
         "NEON_AUTH_BASE_URL": "https://ep-holy-dew-beoh4glr.neonauth.c-9.us-east-2.aws.neon.tech/neondb/auth"
       },
       "port": 3460
+    },
+    {
+      "name": "prod-hedera-check",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": ["exec", "next", "start", "--port", "3461"],
+      "env": { "HEDERA_PAY_TO": "0.0.12345" },
+      "port": 3461
     }
   ]
 }
