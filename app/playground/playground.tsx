@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { BALANCE_QUERY, BalanceRefresh, hederaBalanceKey, refreshBalances } from "@/lib/balances";
 import { useAccount, useReadContract, useSwitchChain, useWalletClient, useBalance } from "wagmi";
 import { ENDPOINTS, quote, toTinybars } from "@/lib/pricing";
 import { CHAINS, apiPath, assetsOf, explorerTx, formatAmount, isHbarAsset, isNetwork, type EvmNetwork, type Network } from "@/lib/chains";
@@ -48,6 +49,7 @@ export function Playground() {
   const { data: wallet } = useWalletClient();
   const { switchChain } = useSwitchChain();
   const platform = usePlatformWallet().data;
+  const qc = useQueryClient();
   const [source, setSource] = useState<"platform" | "browser">("platform");
   // Both chains are offered in the 402; `network` is the user's pick and there is no default.
   const { network } = useNetwork();
@@ -71,9 +73,10 @@ export function Playground() {
     restoreHedera().then((c) => c && setHconn(c)).catch(() => {});
   }, [hedera, hconn, onPlatform]);
   const hbal = useQuery({
-    queryKey: ["hedera-balances", hederaAccount],
+    queryKey: hederaBalanceKey(hederaAccount),
     queryFn: () => hederaBalances(hederaAccount!),
     enabled: !!hedera && !!hederaAccount,
+    ...BALANCE_QUERY,
   });
   const [id, setId] = useState<Id>("search");
   const [forms, setForms] = useState(DEFAULTS);
@@ -96,11 +99,11 @@ export function Playground() {
     functionName: "balanceOf",
     args: payer ? [payer] : undefined,
     chainId: evm?.chain.id,
-    query: { enabled: !!payer && !!evm },
+    query: { enabled: !!payer && !!evm, ...BALANCE_QUERY },
   });
   // Native/gas balance. Not needed to pay (the facilitator covers gas) and on Arc this reads
   // the 18-decimal view of the very same USDC the payment uses at 6 — shown only as a courtesy.
-  const gas = useBalance({ address: payer, chainId: evm?.chain.id, query: { enabled: !!payer && !!evm } });
+  const gas = useBalance({ address: payer, chainId: evm?.chain.id, query: { enabled: !!payer && !!evm, ...BALANCE_QUERY } });
   const wrongChain = !!evm && !onPlatform && isConnected && chainId !== evm.chain.id;
   const signer = hedera ? null : onPlatform ? platformSigner(platform!.address) : wallet ? walletSigner(wallet) : null;
   const ready = hedera ? !!hederaAccount : !!signer;
@@ -214,8 +217,7 @@ export function Playground() {
     } finally {
       setBusy(false);
       abortRef.current = null;
-      if (hedera) hbal.refetch();
-      else bal.refetch();
+      refreshBalances(qc); // every balance on the page, the account chip included
     }
   }
 
@@ -299,6 +301,7 @@ export function Playground() {
               }
             />
           )}
+          {cfg && (payer || hederaAccount) && <Row k="Balances" v={<BalanceRefresh />} />}
           <Row k="Cost" v={<span className="font-mono">{cfg ? `${formatAmount(price, network!, unit.decimals)} ${unit.symbol}` : "pick a network"}</span>} />
           <Row
             k={`Your ${cfg ? unit.symbol : "balance"}`}

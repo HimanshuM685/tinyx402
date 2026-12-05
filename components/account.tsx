@@ -7,6 +7,7 @@ import { ConnectButton, useConnectModal } from "@rainbow-me/rainbowkit";
 import { authClient } from "@/lib/auth/client";
 import { CHAINS, EVM_NETWORKS, NETWORKS, explorerAddress, formatAmount, type EvmNetwork } from "@/lib/chains";
 import { hederaBalances } from "@/lib/hedera-wallet";
+import { BALANCE_QUERY, BalanceRefresh, hederaBalanceKey, refreshBalances } from "@/lib/balances";
 import { erc20Abi } from "@/lib/wagmi";
 import { CopyButton } from "./copy-button";
 
@@ -191,6 +192,7 @@ function Balance({ address, network }: { address: `0x${string}`; network: EvmNet
     functionName: "balanceOf",
     args: [address],
     chainId: chain.id,
+    query: BALANCE_QUERY,
   });
   return (
     <p className="mt-1 flex items-baseline justify-between gap-2 font-mono text-xs">
@@ -206,7 +208,7 @@ const HEDERA_NET = NETWORKS.find((n) => CHAINS[n].kind === "hedera");
 
 /** The Hedera side of the platform wallet: id, balances, and where to send USDC. */
 function HederaAccount({ accountId }: { accountId: string }) {
-  const bal = useQuery({ queryKey: ["hedera-balances", accountId], queryFn: () => hederaBalances(accountId) });
+  const bal = useQuery({ queryKey: hederaBalanceKey(accountId), queryFn: () => hederaBalances(accountId), ...BALANCE_QUERY });
   if (!HEDERA_NET) return null;
   const c = CHAINS[HEDERA_NET];
   // Auto-associating account: no USDC row yet means nothing received yet, i.e. 0.
@@ -230,8 +232,8 @@ function HederaAccount({ accountId }: { accountId: string }) {
       </p>
       {usdc === BigInt(0) && (
         <p className="mt-2 rounded-md bg-accent-soft/60 px-2 py-1.5 text-xs">
-          Send <strong>USDC on Hedera Testnet</strong> to <span className="font-mono">{accountId}</span> to pay on Hedera.{" "}
-          <a href="https://faucet.circle.com" target="_blank" rel="noreferrer" className="text-accent underline">faucet.circle.com</a> → Hedera Testnet → paste this id. No HBAR needed.
+          Send <strong>USDC on Hedera Testnet</strong> to <span className="font-mono">{accountId}</span> (or to your 0x address on Hedera; it is the same account) to pay on Hedera.{" "}
+          <a href="https://faucet.circle.com" target="_blank" rel="noreferrer" className="text-accent underline">faucet.circle.com</a> → Hedera Testnet → paste this id. No HBAR needed. It shows here within a few seconds.
         </p>
       )}
     </div>
@@ -243,7 +245,7 @@ function AccountChip({ w }: { w: PlatformWallet }) {
   const [signOutError, setSignOutError] = useState("");
   const [signingOut, setSigningOut] = useState(false);
   return (
-    <details className="relative">
+    <details className="relative" onToggle={(e) => (e.currentTarget as HTMLDetailsElement).open && refreshBalances(qc)}>
       <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg border border-line px-2 py-1.5 text-sm hover:bg-surface-2 [&::-webkit-details-marker]:hidden">
         <Avatar w={w} />
         <span className="hidden font-mono text-xs sm:inline">{short(w.address)}</span>
@@ -252,7 +254,10 @@ function AccountChip({ w }: { w: PlatformWallet }) {
         <p className="truncate font-medium">{w.user.name}</p>
         <p className="truncate text-xs text-muted">{w.user.email}</p>
         <div className="mt-3 rounded-lg bg-surface-2 p-3">
-          <p className="text-xs text-muted">Your wallet · one key: this address on EVM chains, plus a Hedera account</p>
+          <p className="flex items-start justify-between gap-2 text-xs text-muted">
+            <span>Your wallet · one key: this address on EVM chains, plus a Hedera account</span>
+            <BalanceRefresh className="shrink-0" />
+          </p>
           <p className="mt-1 flex items-center justify-between gap-2 font-mono text-xs">
             {short(w.address)} <CopyButton text={w.address} />
           </p>
