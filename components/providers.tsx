@@ -6,6 +6,8 @@ import { ThemeProvider, useTheme } from "next-themes";
 import { useState } from "react";
 import { WagmiProvider } from "wagmi";
 import { wagmiConfig } from "@/lib/wagmi";
+import { AdvertisedNetworks } from "@/lib/use-network";
+import type { Network } from "@/lib/chains";
 import { useMounted } from "./header";
 
 function Rainbow({ children }: { children: React.ReactNode }) {
@@ -23,13 +25,15 @@ function Rainbow({ children }: { children: React.ReactNode }) {
   );
 }
 
-export function Providers({ children }: { children: React.ReactNode }) {
+export function Providers({ children, networks }: { children: React.ReactNode; networks: Network[] }) {
   const [qc] = useState(() => new QueryClient());
   return (
     <ThemeProvider attribute="class" defaultTheme="system" enableSystem disableTransitionOnChange>
       <WagmiProvider config={wagmiConfig}>
         <QueryClientProvider client={qc}>
-          <Rainbow>{children}</Rainbow>
+          <AdvertisedNetworks value={networks}>
+            <Rainbow>{children}</Rainbow>
+          </AdvertisedNetworks>
         </QueryClientProvider>
       </WagmiProvider>
     </ThemeProvider>

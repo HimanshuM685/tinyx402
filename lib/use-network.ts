@@ -1,8 +1,17 @@
 "use client";
+import { createContext, useContext } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { isNetwork, type Network } from "./chains";
+import { NETWORKS, isNetwork, type Network } from "./chains";
 
 const KEY = ["network"];
+
+/**
+ * The chains this deployment actually sells on (lib/chain-guard ADVERTISED, server-only), handed
+ * down from the root layout. The picker offers only these, so nobody can pick a chain whose
+ * routes answer 404.
+ */
+const Advertised = createContext<Network[]>(NETWORKS);
+export const AdvertisedNetworks = Advertised.Provider;
 const STORE = "tinyx402.network";
 
 /**
@@ -12,6 +21,7 @@ const STORE = "tinyx402.network";
  */
 export function useNetwork() {
   const qc = useQueryClient();
+  const networks = useContext(Advertised);
   const { data } = useQuery({
     queryKey: KEY,
     queryFn: (): Network | null => {
@@ -26,7 +36,9 @@ export function useNetwork() {
     refetchOnWindowFocus: false,
   });
   return {
-    network: data ?? null,
+    // A stored pick the deployment no longer advertises counts as no pick.
+    network: data && networks.includes(data) ? data : null,
+    networks,
     setNetwork: (n: Network) => {
       try {
         localStorage.setItem(STORE, n);

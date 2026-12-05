@@ -11,7 +11,7 @@ import { ADVERTISED, facilitatorUrlFor, payToFor } from "../lib/chain-guard";
 const site = (process.env.NEXT_PUBLIC_SITE_URL ?? "").replace(/\/$/, "");
 if (!site.startsWith("https://")) throw new Error("NEXT_PUBLIC_SITE_URL must be a public https:// URL");
 
-type Result = { url: string; method?: string; status: string; detail?: string; networks?: string[] };
+type Result = { url: string; method?: string; status?: string; detail?: string; networks?: string[] };
 
 /**
  * Each chain has its own Bazaar and its own facilitator. Register that chain's own URLs there,
@@ -31,12 +31,13 @@ async function register(network: Network) {
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
   });
-  const out = (await res.json().catch(() => null)) as { listed?: number; page?: string; endpoints?: Result[] } | null;
+  const out = (await res.json().catch(() => null)) as { listed?: number | boolean; page?: string; endpoints?: Result[] } | null;
   console.log(`\n${c.label} — ${facilitator} (HTTP ${res.status})`);
   if (!out?.endpoints) console.log(JSON.stringify(out, null, 2));
-  for (const e of out?.endpoints ?? []) console.log(`  ${e.status.padEnd(11)} ${(e.method ?? "GET").padEnd(4)} ${e.url}${e.status === "verified" ? "" : `  (${e.detail})`}`);
+  for (const e of out?.endpoints ?? []) console.log(`  ${String(e.status ?? "?").padEnd(11)} ${(e.method ?? "GET").padEnd(4)} ${e.url}${e.status === "verified" ? "" : `  (${e.detail})`}`);
   if (out?.page) console.log(`  page: ${new URL(out.page, facilitator)}`);
-  return res.ok && (out?.listed ?? 0) === endpoints.length;
+  // Facilitators answer with a count (must cover every endpoint) or just `true`.
+  return res.ok && (typeof out?.listed === "number" ? out.listed === endpoints.length : out?.listed === true);
 }
 
 async function main() {

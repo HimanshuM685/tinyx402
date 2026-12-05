@@ -48,6 +48,8 @@ export type HederaChainConfig = BaseConfig & {
   altAssets: Asset[];
   explorer: string;
   mirrorNode: string;
+  /** Consensus nodes a browser-wallet payment may be pinned to (a WalletConnect wallet signs one node's body). */
+  nodes: string[];
 };
 
 export type ChainConfig = EvmChainConfig | HederaChainConfig;
@@ -124,6 +126,7 @@ export const CHAINS: Record<EvmNetwork, EvmChainConfig> & Record<"hedera:testnet
     altAssets: [{ address: "0.0.0", decimals: 8, symbol: "HBAR" }],
     explorer: "https://hashscan.io/testnet",
     mirrorNode: "https://testnet.mirrornode.hedera.com",
+    nodes: ["0.0.3", "0.0.4", "0.0.5", "0.0.6", "0.0.7", "0.0.8", "0.0.9"],
     facilitatorUrl: "https://hedera.007575.xyz",
     faucet: {
       label: "Circle faucet",
@@ -137,6 +140,12 @@ export const CHAINS: Record<EvmNetwork, EvmChainConfig> & Record<"hedera:testnet
 export const NETWORKS = Object.keys(CHAINS) as Network[];
 export const EVM_NETWORKS = NETWORKS.filter((n): n is EvmNetwork => CHAINS[n].kind === "evm");
 export const isEvm = (n: Network): n is EvmNetwork => CHAINS[n].kind === "evm";
+
+/** Hedera account / token id, e.g. 0.0.5001. */
+export const HEDERA_ID_RE = /^0\.0\.\d+$/;
+
+/** Native HBAR's asset id in x402 requirements; priced in tinybars (lib/pricing.ts toTinybars). */
+export const isHbarAsset = (address: string) => address === "0.0.0";
 
 /** Every asset a chain's 402 offers, primary first. */
 export const assetsOf = (n: Network): Asset[] => {

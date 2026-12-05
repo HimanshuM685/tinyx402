@@ -141,7 +141,10 @@ export type LocalRun = {
   id: string;
   at: number;
   endpoint: string;
+  /** Base units of `asset`. */
   amount: string;
+  /** Asset address paid in. Absent in older records: the chain's primary asset, priced in USD base units. */
+  asset?: string;
   /** Absent in records written before multi-chain; those were all Whitechain. See LEGACY_NETWORK. */
   network?: Network;
   status: number;

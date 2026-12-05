@@ -52,8 +52,10 @@ export function usePlatformWallet() {
       if (r.ok) return { wallet: await r.json(), authEnabled: true };
       if (r.status === 401) return SIGNED_OUT;
       if (r.status === 503) return { wallet: null, authEnabled: false }; // Google login not configured
+      // Thrown, not returned: react-query then keeps the last good wallet through a transient
+      // failure on a background refetch, instead of replacing it with an error.
       const { message } = await r.json().catch(() => ({ message: "" }));
-      return { wallet: null, authEnabled: true, error: message || `Wallet unavailable (HTTP ${r.status})` };
+      throw new Error(message || `Wallet unavailable (HTTP ${r.status})`);
     },
     // Sign-in reloads the page; sign-out writes the cache. Refetching on focus is for the other
     // tabs: a sign-out there has to drop this tab's chip too.
@@ -61,7 +63,8 @@ export function usePlatformWallet() {
     refetchOnWindowFocus: true,
     retry: 1,
   });
-  return { ...q, data: q.data?.wallet ?? null, authEnabled: q.data?.authEnabled ?? false, error: q.data?.error };
+  // An error only shows while there is no wallet to show; a failed refetch keeps the good one.
+  return { ...q, data: q.data?.wallet ?? null, authEnabled: q.data?.authEnabled ?? q.isError, error: q.data?.wallet ? undefined : q.error?.message };
 }
 
 const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;

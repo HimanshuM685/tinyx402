@@ -16,7 +16,7 @@ import { ExactHederaScheme } from "@x402/hedera/exact/client";
 import { createClientHederaSigner, PrivateKey } from "@x402/hedera";
 import { privateKeyToAccount } from "viem/accounts";
 import { readSse } from "../lib/sse";
-import { CHAINS, NETWORKS, apiPath, isNetwork, type Network } from "../lib/chains";
+import { CHAINS, HEDERA_ID_RE, NETWORKS, apiPath, isNetwork, type Network } from "../lib/chains";
 import { toTinybars } from "../lib/pricing";
 
 const BASE = process.env.TINYX402_URL || "http://localhost:3000";
@@ -33,9 +33,14 @@ const cfg = CHAINS[network];
 // USD cap in 6-decimal base units; converted for HBAR at the same rate the server prices with.
 const cap = process.env.MAX_PER_PAYMENT || "500000";
 
-/** Hedera key: DER, or raw hex for ECDSA (portal default) / ED25519 (HEDERA_KEY_TYPE=ed25519). */
+/**
+ * Hedera key: DER, or raw hex for ECDSA (portal default) / ED25519 (HEDERA_KEY_TYPE=ed25519).
+ * Told apart by length, not prefix: a raw 32-byte key is 64 hex chars and starts with "30" one
+ * time in 256; DER wraps the same key in a header, so it is always longer.
+ */
 function hederaKey(k: string) {
-  if (k.startsWith("30")) return PrivateKey.fromStringDer(k);
+  k = k.trim().replace(/^0x/, "");
+  if (k.length > 64) return PrivateKey.fromStringDer(k);
   return process.env.HEDERA_KEY_TYPE === "ed25519" ? PrivateKey.fromStringED25519(k) : PrivateKey.fromStringECDSA(k);
 }
 
@@ -43,7 +48,7 @@ let payer: string;
 let paidFetch: typeof fetch;
 if (cfg.kind === "hedera") {
   const id = process.env.HEDERA_ACCOUNT_ID ?? "";
-  if (!/^0\.0\.\d+$/.test(id) || !process.env.HEDERA_PRIVATE_KEY) throw new Error("Set HEDERA_ACCOUNT_ID (0.0.x) and HEDERA_PRIVATE_KEY");
+  if (!HEDERA_ID_RE.test(id) || !process.env.HEDERA_PRIVATE_KEY) throw new Error("Set HEDERA_ACCOUNT_ID (0.0.x) and HEDERA_PRIVATE_KEY");
   const hbar = process.env.PAY_ASSET === "hbar";
   const signer = createClientHederaSigner(id, hederaKey(process.env.HEDERA_PRIVATE_KEY), { network });
   payer = id;

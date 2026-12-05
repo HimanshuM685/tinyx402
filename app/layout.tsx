@@ -3,6 +3,7 @@ import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import { Providers } from "@/components/providers";
 import { Header } from "@/components/header";
+import { ADVERTISED } from "@/lib/chain-guard";
 
 const sans = Geist({ variable: "--font-geist-sans", subsets: ["latin"] });
 const mono = Geist_Mono({ variable: "--font-geist-mono", subsets: ["latin"] });
@@ -18,7 +19,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="en" className={`${sans.variable} ${mono.variable} antialiased`} suppressHydrationWarning>
       <body className="min-h-dvh font-sans text-ink">
-        <Providers>
+        <Providers networks={ADVERTISED}>
           <Header />
           {children}
         </Providers>

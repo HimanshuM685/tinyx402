@@ -7,6 +7,8 @@ export const runs = pgTable(
     endpoint: text("endpoint").notNull(),
     payer: text("payer"),
     amount: text("amount").notNull(),
+    // Asset address `amount` is denominated in; null = the chain's primary asset (rows before HBAR).
+    asset: text("asset"),
     txHash: text("tx_hash"),
     network: text("network").notNull(),
     status: integer("status").notNull(),

@@ -1,8 +1,8 @@
 import Link from "next/link";
 import { Code } from "@/components/code";
 import { ENDPOINTS, PRICES } from "@/lib/pricing";
-import { CHAINS, NETWORKS, formatAmount } from "@/lib/chains";
-import { facilitatorUrlFor } from "@/lib/chain-guard";
+import { CHAINS, formatAmount } from "@/lib/chains";
+import { ADVERTISED, facilitatorUrlFor } from "@/lib/chain-guard";
 
 const SNIPPET = `import { wrapFetchWithPaymentFromConfig } from "@x402/fetch";
 import { ExactEvmScheme } from "@x402/evm/exact/client";
@@ -11,11 +11,11 @@ import { privateKeyToAccount } from "viem/accounts";
 const account = privateKeyToAccount(process.env.PRIVATE_KEY);
 // Every 402 offers both chains. Register the one you want to pay on.
 const paidFetch = wrapFetchWithPaymentFromConfig(fetch, {
-  schemes: [{ network: "${NETWORKS[0]}", client: new ExactEvmScheme(account) }],
+  schemes: [{ network: "${ADVERTISED[0]}", client: new ExactEvmScheme(account) }],
   spendControls: {
     allowedAssets: [{
-      network: "${NETWORKS[0]}",
-      asset: "${CHAINS[NETWORKS[0]].asset.address}", // ${CHAINS[NETWORKS[0]].asset.symbol}
+      network: "${ADVERTISED[0]}",
+      asset: "${CHAINS[ADVERTISED[0]].asset.address}", // ${CHAINS[ADVERTISED[0]].asset.symbol}
       maxAmountPerPayment: "100000",
     }],
   },
@@ -37,7 +37,7 @@ export default function Home() {
       <section className="mx-auto grid max-w-7xl gap-12 px-4 pb-16 pt-14 sm:px-6 lg:grid-cols-[1fr_1.1fr] lg:pt-24">
         <div className="flex flex-col justify-center">
           <p className="mb-5 inline-flex w-fit items-center gap-2 rounded-full border border-line bg-surface px-3 py-1 text-xs text-muted">
-            <span className="size-1.5 rounded-full bg-accent" /> Live on {NETWORKS.map((n) => CHAINS[n].label).join(" + ")} · x402 v2
+            <span className="size-1.5 rounded-full bg-accent" /> Live on {ADVERTISED.map((n) => CHAINS[n].label).join(" + ")} · x402 v2
           </p>
           <h1 className="text-4xl font-semibold leading-[1.05] tracking-[-0.03em] sm:text-6xl">
             The web, as an API.
@@ -59,7 +59,7 @@ export default function Home() {
           <dl className="mt-10 grid max-w-md grid-cols-3 gap-6 border-t border-line pt-6 text-sm">
             <div>
               <dt className="text-muted">From</dt>
-              <dd className="mt-1 font-mono text-base">{formatAmount(PRICES.search, NETWORKS[0])}</dd>
+              <dd className="mt-1 font-mono text-base">{formatAmount(PRICES.search, ADVERTISED[0])}</dd>
             </div>
             <div>
               <dt className="text-muted">Gas for payer</dt>
@@ -89,7 +89,7 @@ export default function Home() {
                   <th className="py-3 pr-4 font-medium">Endpoint</th>
                   <th className="py-3 pr-4 font-medium">What it does</th>
                   <th className="py-3 pr-4 text-right font-medium">Base units</th>
-                  <th className="py-3 text-right font-medium">{NETWORKS.map((n) => CHAINS[n].asset.symbol).join(" / ")}</th>
+                  <th className="py-3 text-right font-medium">{ADVERTISED.map((n) => CHAINS[n].asset.symbol).join(" / ")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -107,7 +107,7 @@ export default function Home() {
                     <td className="py-3.5 pr-4 text-muted">{e.description}</td>
                     <td className="py-3.5 pr-4 text-right font-mono text-muted">{PRICES[e.product]}</td>
                     <td className="py-3.5 text-right font-mono">
-                      {formatAmount(PRICES[e.product], NETWORKS[0])}
+                      {formatAmount(PRICES[e.product], ADVERTISED[0])}
                       {e.priceNote && <span className="block text-[11px] text-muted">{e.priceNote}</span>}
                     </td>
                   </tr>
@@ -130,7 +130,7 @@ export default function Home() {
           ))}
         </ol>
         <div className="mt-6 space-y-1 text-sm text-muted">
-          {NETWORKS.map((n) => (
+          {ADVERTISED.map((n) => (
             <p key={n}>
               <span className="text-ink">{CHAINS[n].label}</span> · facilitator{" "}
               <code className="font-mono text-ink">{facilitatorUrlFor(n)}</code> · {CHAINS[n].asset.symbol}{" "}

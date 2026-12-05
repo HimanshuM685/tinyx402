@@ -1,8 +1,8 @@
 import "server-only";
 import { NextResponse } from "next/server";
-import { CHAINS, NETWORKS, apiPath, isNetwork, networkOfSlug, type Network } from "./chains";
+import { CHAINS, HEDERA_ID_RE, NETWORKS, apiPath, isNetwork, networkOfSlug, type Network } from "./chains";
 
-const PAY_TO_RE = { evm: /^0x[0-9a-fA-F]{40}$/, hedera: /^0\.0\.\d+$/ } as const;
+const PAY_TO_RE = { evm: /^0x[0-9a-fA-F]{40}$/, hedera: HEDERA_ID_RE } as const;
 
 /**
  * Where a chain's payments land. EVM chains share PAY_TO_ADDRESS (0x…); Hedera has its own

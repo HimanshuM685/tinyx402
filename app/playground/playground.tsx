@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useAccount, useReadContract, useSwitchChain, useWalletClient, useBalance } from "wagmi";
 import { ENDPOINTS, quote, toTinybars } from "@/lib/pricing";
-import { CHAINS, apiPath, explorerTx, formatAmount, isNetwork, type EvmNetwork, type Network } from "@/lib/chains";
+import { CHAINS, apiPath, assetsOf, explorerTx, formatAmount, isHbarAsset, isNetwork, type EvmNetwork, type Network } from "@/lib/chains";
 import { useNetwork } from "@/lib/use-network";
 import { NetworkPicker } from "@/components/network-picker";
 import { erc20Abi } from "@/lib/wagmi";
@@ -61,7 +61,7 @@ export function Playground() {
 
   // Hedera: HashPack (or any Hedera WalletConnect wallet), USDC or HBAR.
   const [hconn, setHconn] = useState<HederaConnection | null>(null);
-  const [hAsset, setHAsset] = useState<"USDC" | "HBAR">("USDC");
+  const [hAsset, setHAsset] = useState(""); // asset address; "" = the chain's primary asset
   const [hError, setHError] = useState("");
   useEffect(() => {
     if (!hedera || hconn) return;
@@ -104,15 +104,19 @@ export function Playground() {
   const req = useMemo(() => buildRequest(id, form), [id, form]);
   const usdPrice = quote(ep.product, "error" in req ? forms[id] : req.body);
   // What is actually paid: the chain's primary asset, or HBAR on Hedera if picked (tinybars).
-  const payHbar = !!hedera && hAsset === "HBAR";
-  const unit = payHbar ? hedera!.altAssets[0] : (cfg?.asset ?? { decimals: 6, symbol: "" });
+  const unit = (hedera && assetsOf(network!).find((a) => a.address === hAsset)) || (cfg?.asset ?? { address: "", decimals: 6, symbol: "" });
+  const payHbar = !!hedera && isHbarAsset(unit.address);
   const price = payHbar ? toTinybars(usdPrice) : usdPrice;
   const funds = hedera ? (payHbar ? hbal.data?.hbar : (hbal.data?.usdc ?? undefined)) : (bal.data as bigint | undefined);
-  const notAssociated = !!hedera && !payHbar && hbal.data?.usdc === null;
+  // Only a successful mirror-node answer can say "not associated"; a failed one stays unknown.
+  const notAssociated = !!hedera && !payHbar && hbal.isSuccess && hbal.data.usdc === null;
   // The cap is entered in USD; on Hedera HBAR it is converted at the same fixed rate as prices.
-  const capUsd = Math.round(Number(cap) * 1e6);
-  const capBase = payHbar ? Number(toTinybars(String(capUsd))) : capUsd;
-  const overCap = capUsd < Number(usdPrice);
+  // Free text, so it can be "", "." or "abc" mid-typing: never let that reach BigInt.
+  const capNum = Number(cap);
+  const capValid = cap.trim() !== "" && Number.isFinite(capNum) && capNum >= 0;
+  const capUsd = capValid ? Math.round(capNum * 1e6) : 0;
+  const capBase = payHbar && capValid ? toTinybars(String(capUsd)) : String(capUsd);
+  const overCap = capValid && capUsd < Number(usdPrice);
   const lowBalance = funds !== undefined && funds < BigInt(price);
 
 
@@ -134,10 +138,10 @@ export function Playground() {
     try {
       const paidFetch = hedera
         ? await createHederaPaidFetch(hederaSigner(hconn!), network, push, {
-            address: unit === hedera.asset ? hedera.asset.address : hedera.altAssets[0].address,
-            maxAmountPerPayment: String(capBase),
+            address: unit.address,
+            maxAmountPerPayment: capBase,
           })
-        : createPaidFetch(signer!, network as EvmNetwork, push, String(capBase));
+        : createPaidFetch(signer!, network as EvmNetwork, push, capBase);
       const res = await paidFetch(apiPath(network, req.url), { ...req.init, signal: abort.signal });
       status = res.status;
       s = readSettlement(res);
@@ -187,7 +191,8 @@ export function Playground() {
         id: newId(),
         at: Math.round(performance.timeOrigin + now()),
         endpoint: apiPath(network, ep.path),
-        amount: s?.transaction ? usdPrice : "0", // USD base units, like the server log
+        amount: s?.transaction ? price : "0", // base units of `asset`
+        asset: unit.address,
         network: isNetwork(s?.network) ? s.network : network,
         status,
         ms: Math.round(now() - started),
@@ -246,7 +251,7 @@ export function Playground() {
               v={
                 <span className="flex items-center gap-1.5 font-mono text-xs">
                   {hconn.accountId}
-                  <button className="text-muted hover:text-ink" onClick={() => { hconn.disconnect(); setHconn(null); }}>disconnect</button>
+                  <button className="text-muted hover:text-ink" onClick={() => hconn.disconnect().finally(() => setHconn(null))}>disconnect</button>
                 </span>
               }
             />
@@ -255,9 +260,12 @@ export function Playground() {
             <Row
               k={<label htmlFor="hasset">Pay with</label>}
               v={
-                <select id="hasset" value={hAsset} onChange={(e) => setHAsset(e.target.value as "USDC" | "HBAR")} className="rounded-md border border-line bg-bg px-2 py-1">
-                  <option value="USDC">USDC (0.0.429274)</option>
-                  <option value="HBAR">HBAR</option>
+                <select id="hasset" value={unit.address} onChange={(e) => setHAsset(e.target.value)} className="rounded-md border border-line bg-bg px-2 py-1">
+                  {assetsOf(network!).map((a) => (
+                    <option key={a.address} value={a.address}>
+                      {isHbarAsset(a.address) ? a.symbol : `${a.symbol} (${a.address})`}
+                    </option>
+                  ))}
                 </select>
               }
             />
@@ -320,19 +328,21 @@ export function Playground() {
               </span>
             }
           />
+          {!capValid && <p className="mt-2 text-xs text-danger">Enter the cap as a number, e.g. 0.25.</p>}
           {overCap && <p className="mt-2 text-xs text-warn">Cap is below this endpoint&apos;s price; the client will refuse to pay.</p>}
           {notAssociated && (
             <p className="mt-2 text-xs text-danger">
-              {hconn?.accountId} is not associated with USDC 0.0.429274, so it can&apos;t hold or pay it. Associate it in HashPack (Tokens → +), or pay with HBAR.
+              {hconn?.accountId} is not associated with {hedera!.asset.symbol} {hedera!.asset.address}, so it can&apos;t hold or pay it. Associate it in HashPack (Tokens → +), or pay with {hedera!.altAssets.map((a) => a.symbol).join(" / ")}.
             </p>
           )}
+          {hedera && hconn && hbal.isError && <p className="mt-2 text-xs text-warn">Couldn&apos;t read balances from the Hedera mirror node; you can still run.</p>}
           {lowBalance && cfg && <p className="mt-2 text-xs text-danger">Not enough test {unit.symbol}. {cfg.faucet.note}</p>}
         </div>
 
         {hedera && !WC_PROJECT_ID ? (
           <div className="rounded-lg border border-line bg-surface-2 px-4 py-3 text-xs text-muted">
             Paying on Hedera from the browser needs a WalletConnect project ID on this deployment. Scripts and agents can still pay:{" "}
-            <code className="font-mono text-ink">pnpm pay --chain hedera search &quot;x402&quot;</code> ·{" "}
+            <code className="font-mono text-ink">NETWORK={network} HEDERA_ACCOUNT_ID=0.0.x HEDERA_PRIVATE_KEY=… pnpm pay search &quot;x402&quot;</code> ·{" "}
             <a href="/docs/networks#hedera" className="text-accent hover:underline">Hedera guide</a>
           </div>
         ) : hedera && !hconn ? (
@@ -368,7 +378,7 @@ export function Playground() {
           <div className="flex gap-2">
             <button
               onClick={run}
-              disabled={busy || !ready || "error" in req || overCap || notAssociated}
+              disabled={busy || !ready || "error" in req || !capValid || overCap || notAssociated}
               className="flex-1 rounded-lg bg-accent px-4 py-3 text-sm font-medium text-accent-ink hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {busy ? "Running…" : `Run with x402 · ${formatAmount(price, network!, unit.decimals)} ${unit.symbol}`}

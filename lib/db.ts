@@ -11,6 +11,7 @@ export const db = url ? (g._db ??= drizzle(postgres(url, { max: 5, prepare: fals
 export type RunRecord = {
   endpoint: string;
   amount: string;
+  asset?: string;
   payer?: string;
   txHash?: string;
   network: string;
@@ -36,9 +37,9 @@ export function recordRun(r: RunRecord) {
 
 export async function listRuns(payer?: string, limit = 50) {
   if (!db) return null;
-  const { id, endpoint, payer: p, amount, txHash, network, status, durationMs, createdAt } = runs;
+  const { id, endpoint, payer: p, amount, asset, txHash, network, status, durationMs, createdAt } = runs;
   const q = db
-    .select({ id, endpoint, payer: p, amount, txHash, network, status, durationMs, createdAt })
+    .select({ id, endpoint, payer: p, amount, asset, txHash, network, status, durationMs, createdAt })
     .from(runs).orderBy(desc(runs.createdAt)).limit(limit);
   return payer ? q.where(eq(runs.payer, payer.toLowerCase())) : q;
 }

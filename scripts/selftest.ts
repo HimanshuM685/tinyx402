@@ -279,11 +279,13 @@ async function main() {
   if (live) {
     const { facilitators } = await import("../lib/x402");
     const { decodePaymentRequiredHeader } = await import("@x402/core/http");
-    // Every advertised network must be served by one of the registered facilitators, or
-    // initialize() throws RouteConfigurationError and every paid route breaks, not just one.
-    const kinds = (await Promise.all(facilitators.map((f) => f.getSupported()))).flatMap((s) => s.kinds);
-    for (const n of ADVERTISED)
-      assert.ok(kinds.some((k) => k.scheme === "exact" && k.network === n), `no facilitator serves exact/${n}`);
+    // Every advertised network must be served by ITS facilitator (each chain's resource server
+    // knows only that one), or initialize() throws RouteConfigurationError for that chain.
+    const { facilitatorUrlFor } = await import("../lib/chain-guard");
+    for (const n of ADVERTISED) {
+      const { kinds } = await facilitators.get(facilitatorUrlFor(n))!.getSupported();
+      assert.ok(kinds.some((k) => k.scheme === "exact" && k.network === n), `${facilitatorUrlFor(n)} does not serve exact/${n}`);
+    }
     // The regression that started this: each chain's own path must quote ONLY that chain.
     // Previously one path quoted whatever the server felt like and a client set to Arc got USDT.
     let acc!: { network: string; asset: string; payTo: string; extra: unknown };

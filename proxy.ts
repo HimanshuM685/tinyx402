@@ -49,5 +49,5 @@ export default async function proxy(request: NextRequest) {
 export const config = {
   // /api/* is out: the x402 API never reads a session, and a session round-trip per paid
   // request would be pure latency. The verifier only ever lands on a page navigation.
-  matcher: ["/((?!api/|_next/static|_next/image|favicon.ico).*)"],
+  matcher: ["/((?!api/|_next/static|_next/image|favicon.ico|icon.svg).*)"],
 };

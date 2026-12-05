@@ -1,5 +1,5 @@
 "use client";
-import { CHAINS, NETWORKS, type Network } from "@/lib/chains";
+import { CHAINS, type Network } from "@/lib/chains";
 import { useNetwork } from "@/lib/use-network";
 
 /**
@@ -8,7 +8,7 @@ import { useNetwork } from "@/lib/use-network";
  * selecting one for them.
  */
 export function NetworkPicker({ className }: { className?: string }) {
-  const { network, setNetwork } = useNetwork();
+  const { network, networks, setNetwork } = useNetwork();
   return (
     <label className={className ?? "relative inline-flex items-center"}>
       <span className="sr-only">Payment network</span>
@@ -22,7 +22,7 @@ export function NetworkPicker({ className }: { className?: string }) {
         <option value="" disabled>
           Choose network
         </option>
-        {NETWORKS.map((n) => (
+        {networks.map((n) => (
           <option key={n} value={n}>
             {CHAINS[n].asset.symbol} · {CHAINS[n].label}
           </option>

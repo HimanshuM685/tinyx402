@@ -14,7 +14,7 @@ import "server-only";
 import { NextRequest, NextResponse } from "next/server";
 import { withX402, NextAdapter, x402ResourceServer } from "@x402/next";
 import { HTTPFacilitatorClient, x402HTTPResourceServer, type RouteConfig, type HTTPRequestContext } from "@x402/core/server";
-import { decodePaymentResponseHeader } from "@x402/core/http";
+import { decodePaymentResponseHeader, decodePaymentSignatureHeader } from "@x402/core/http";
 import { ExactEvmScheme } from "@x402/evm/exact/server";
 import { ExactHederaScheme } from "@x402/hedera/exact/server";
 import { bazaarResourceServerExtension, declareDiscoveryExtension } from "@x402/extensions/bazaar";
@@ -30,20 +30,26 @@ import { issues, SearchQuery, FetchBody, AgentBody, ResearchBody, DatasetBody, B
 import { DEFAULTS, buildRequest, type Id } from "./playground";
 import { upstreamFailure, UpstreamError } from "./tinyfish";
 
-const SITE = process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000";
+// Only a real public URL: a localhost icon in a Bazaar listing is worse than none.
+const SITE = process.env.NEXT_PUBLIC_SITE_URL;
 
-// One client per distinct URL. The resource server fetches /supported from each and routes
-// verify/settle by the network in the payment payload, so no dispatch logic belongs here.
-// This has to be exact: initialize() throws RouteConfigurationError if a network in `accepts`
-// is not served by any registered facilitator, which would break every paid route, not just one.
-export const facilitators = [...new Set(ADVERTISED.map(facilitatorUrlFor))].map(
-  (url) => new HTTPFacilitatorClient({ url }),
+// One client per distinct URL (selftest checks every advertised network is served by one).
+export const facilitators = new Map(
+  [...new Set(ADVERTISED.map(facilitatorUrlFor))].map((url) => [url, new HTTPFacilitatorClient({ url })]),
 );
 
-export const server = ADVERTISED.reduce(
-  (s, n) => s.register(n, CHAINS[n].kind === "hedera" ? new ExactHederaScheme() : new ExactEvmScheme()),
-  new x402ResourceServer(facilitators),
-).registerExtension(bazaarResourceServerExtension); // Bazaar discovery: method + route enrichment
+// One resource server PER CHAIN, each knowing only its own facilitator. A shared one re-fetched
+// every facilitator's /supported (one after another) on each route's first initialize(), and
+// cleared the map while doing it: a slow or down Hedera facilitator stalled and broke EVM routes.
+const servers = new Map(
+  ADVERTISED.map((n) => [
+    n,
+    new x402ResourceServer([facilitators.get(facilitatorUrlFor(n))!])
+      .register(n, CHAINS[n].kind === "hedera" ? new ExactHederaScheme() : new ExactEvmScheme())
+      .registerExtension(bazaarResourceServerExtension), // Bazaar discovery: method + route enrichment
+  ]),
+);
+const serverFor = (n: Network) => servers.get(n)!;
 
 const SCHEMAS: Record<Id, z.ZodType> = {
   search: SearchQuery, fetch: FetchBody, agent: AgentBody, "agent-sse": AgentBody, research: ResearchBody, datasets: DatasetBody, browser: BrowserBody,
@@ -116,7 +122,7 @@ export function paid(product: Product, description: string, network: Network, st
     description,
     mimeType: stream ? "text/event-stream" : "application/json",
     serviceName: "tinyx402",
-    iconUrl: `${SITE}/icon.svg`,
+    ...(SITE && { iconUrl: `${SITE}/icon.svg` }),
     tags: TAGS[id],
     extensions: discovery(id),
   };
@@ -143,7 +149,7 @@ export function paidRoute(product: Product, description: string, handler: Handle
     if (chain instanceof NextResponse) return chain;
     let w = wrapped.get(chain.network);
     if (!w) {
-      w = withX402((r: NextRequest) => handler(r, chain), paid(product, description, chain.network), server);
+      w = withX402((r: NextRequest) => handler(r, chain), paid(product, description, chain.network), serverFor(chain.network));
       wrapped.set(chain.network, w);
     }
     const started = Date.now();
@@ -153,14 +159,14 @@ export function paidRoute(product: Product, description: string, handler: Handle
     if (header) {
       const settle = safeDecode(header);
       const output = await res.clone().json().catch(() => null);
+      // What was actually paid (Hedera: USDC or HBAR), from the payment the facilitator just settled.
+      const accepted = paidWith(req);
       recordRun({
         endpoint: req.nextUrl.pathname,
-        amount: quote(product, input),
+        amount: accepted?.amount ?? quote(product, input),
+        asset: accepted?.asset,
         payer: settle?.payer,
         txHash: settle?.transaction,
-        // quote() is the USD price in 6-decimal base units, identical on every chain (every primary
-        // asset is 6 decimals; selftest asserts it). ponytail: an HBAR payment on Hedera is logged
-        // at its USD price, not in tinybars — add an asset column if HBAR volume matters.
         // Fall back to the URL's chain, never a placeholder: an unrecognised value is remapped to
         // the legacy chain downstream, which would show an Arc payment as Whitechain USDT.
         network: settle?.network ?? chain.network,
@@ -172,6 +178,15 @@ export function paidRoute(product: Product, description: string, handler: Handle
     }
     return res;
   };
+}
+
+function paidWith(req: NextRequest) {
+  const h = req.headers.get("payment-signature") || req.headers.get("x-payment");
+  try {
+    return h ? decodePaymentSignatureHeader(h).accepted : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function safeDecode(h: string) {
@@ -204,7 +219,7 @@ export function paidStream<T>(
     if (chain instanceof NextResponse) return chain;
     let entry = servers.get(chain.network);
     if (!entry) {
-      entry = { http: new x402HTTPResourceServer(server, paid(product, description, chain.network, true)), ready: null };
+      entry = { http: new x402HTTPResourceServer(serverFor(chain.network), paid(product, description, chain.network, true)), ready: null };
       servers.set(chain.network, entry);
     }
     const http = entry.http;
@@ -280,9 +295,9 @@ export function paidStream<T>(
       if (settle.success) {
         recordRun({
           endpoint: req.nextUrl.pathname,
-          // USD base units, like paidRoute: on Hedera the paid asset may be HBAR (tinybars),
-          // which the run log would otherwise display as USDC.
-          amount: quote(product, input),
+          // What was actually paid: on Hedera that may be HBAR (tinybars), not USDC.
+          amount: result.paymentRequirements.amount,
+          asset: result.paymentRequirements.asset,
           payer: settle.payer,
           txHash: settle.transaction,
           network: settle.network,

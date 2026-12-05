@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { ENDPOINTS, PRICES, RESEARCH_MAX_PRICE, toTinybars } from "@/lib/pricing";
-import { CHAINS, NETWORKS, apiPath } from "@/lib/chains";
-import { facilitatorUrlFor } from "@/lib/chain-guard";
+import { CHAINS, apiPath } from "@/lib/chains";
+import { ADVERTISED, facilitatorUrlFor } from "@/lib/chain-guard";
 import { SearchQuery, FetchBody, AgentBody, ResearchBody, BrowserBody, DatasetBody } from "@/lib/schemas";
 
 export const dynamic = "force-static";
@@ -14,7 +14,7 @@ const BODIES: Record<string, z.ZodType> = {
 export function GET() {
   const paths: Record<string, unknown> = {};
   // One path per endpoint per chain: the URL decides the asset, so each has a single x-x402.
-  let chain: (typeof NETWORKS)[number] = NETWORKS[0];
+  let chain: (typeof ADVERTISED)[number] = ADVERTISED[0];
   // Hedera offers USDC then HBAR (tinybars at a fixed rate); its `extra.feePayer` is filled in
   // from the facilitator's /supported at request time, so it is not listed here.
   const x402For = (product: keyof typeof PRICES) => {
@@ -27,7 +27,7 @@ export function GET() {
         ]
       : [{ ...base, asset: c.asset.address, amount: PRICES[product], extra: c.asset.extra }];
   };
-  for (const n of NETWORKS) {
+  for (const n of ADVERTISED) {
    chain = n;
    for (const e of ENDPOINTS) {
     const op: Record<string, unknown> = {
@@ -62,7 +62,7 @@ export function GET() {
     parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
     responses: { "200": { description: "OK", content: { [sse ? "text/event-stream" : "application/json"]: {} } } },
   });
-  for (const n of NETWORKS) {
+  for (const n of ADVERTISED) {
     paths[apiPath(n, "/v1/research/{id}")] = { get: free("Get research run (free)") };
     paths[apiPath(n, "/v1/research/{id}/events")] = { get: free("Follow research progress (free, SSE)", true) };
     paths[apiPath(n, "/v1/datasets/{id}")] = { get: free("Get dataset status (free)") };
@@ -72,7 +72,7 @@ export function GET() {
   }
   return NextResponse.json({
     openapi: "3.1.0",
-    info: { title: "tinyx402 API", version: "1.0.0", description: `Web agent APIs paid per request with x402. Endpoints are per chain (/api/<chain>/v1/…) on ${NETWORKS.map((n) => CHAINS[n].label).join(" or ")}, so each path quotes exactly one asset. No API keys.` },
+    info: { title: "tinyx402 API", version: "1.0.0", description: `Web agent APIs paid per request with x402. Endpoints are per chain (/api/<chain>/v1/…) on ${ADVERTISED.map((n) => CHAINS[n].label).join(" or ")}, so each path quotes exactly one asset. No API keys.` },
     servers: [{ url: process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000" }],
     components: {
       securitySchemes: {
