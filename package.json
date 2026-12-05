@@ -11,7 +11,8 @@
     "selftest": "tsx --conditions=react-server scripts/selftest.ts",
     "db:push": "drizzle-kit push",
     "typecheck": "tsc --noEmit",
-    "bazaar:register": "tsx --env-file-if-exists=.env --env-file-if-exists=.env.local --conditions=react-server scripts/bazaar-register.ts"
+    "bazaar:register": "tsx --env-file-if-exists=.env --env-file-if-exists=.env.local --conditions=react-server scripts/bazaar-register.ts",
+    "hedera:check": "tsx --env-file-if-exists=.env --env-file-if-exists=.env.local --conditions=react-server scripts/hedera-operator-check.ts"
   },
   "dependencies": {
     "@hashgraph/hedera-wallet-connect": "2.1.3",

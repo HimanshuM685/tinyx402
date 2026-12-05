@@ -236,6 +236,17 @@ async function main() {
   // address), and the server-built transfer pays exactly payTo, from the user, naming the fee payer.
   {
     const ha = await import("../lib/hedera-account");
+    // Switched off must be explained, never silently null (the chip showed nothing in production).
+    const saved = [process.env.HEDERA_OPERATOR_ID, process.env.HEDERA_OPERATOR_KEY];
+    delete process.env.HEDERA_OPERATOR_ID;
+    delete process.env.HEDERA_OPERATOR_KEY;
+    assert.match(String(ha.hederaDisabledReason()), /HEDERA_OPERATOR_ID \/ HEDERA_OPERATOR_KEY/);
+    process.env.HEDERA_OPERATOR_ID = "0.0.2";
+    process.env.HEDERA_OPERATOR_KEY = "x";
+    assert.equal(ha.hederaDisabledReason(), null);
+    [process.env.HEDERA_OPERATOR_ID, process.env.HEDERA_OPERATOR_KEY] = saved;
+    if (saved[0] === undefined) delete process.env.HEDERA_OPERATOR_ID;
+    if (saved[1] === undefined) delete process.env.HEDERA_OPERATOR_KEY;
     const { Transaction, TransferTransaction } = await import("@hiero-ledger/sdk");
     const hk = ha.userHederaKey(pk);
     assert.equal(`0x${hk.publicKey.toEvmAddress()}`.toLowerCase(), acct.address.toLowerCase(), "Hedera key must alias the user's 0x address");
@@ -272,6 +283,12 @@ async function main() {
   assert.match(w.walletErrorHint('relation "wallets" does not exist'), /db:push/);
   assert.match(w.walletErrorHint("WALLET_ENCRYPTION_KEY must be 32 bytes, base64"), /WALLET_ENCRYPTION_KEY/);
   assert.match(w.walletErrorHint("ECONNREFUSED"), /server logs/);
+  // Drizzle hides the Postgres error in `cause`: the hint must still find it (production bug).
+  const wrapped = new Error('Failed query: select "hedera_account_id" from "wallets"', {
+    cause: Object.assign(new Error('column "hedera_account_id" does not exist'), { code: "42703" }),
+  });
+  assert.match(w.walletErrorHint(w.errorText(wrapped)), /db:push/);
+  assert.match(w.walletErrorHint(w.errorText(new Error("Failed query", { cause: Object.assign(new Error('relation "wallets" does not exist'), { code: "42P01" }) }))), /db:push/);
 
   // Every URL a handler hands back must be composed with apiPath. Production once renamed the
   // routes but kept `poll_url: `/api/v1/research/${id}``, so every paid research/dataset/browser

@@ -39,6 +39,22 @@ export function decrypt(blob: string, userId: string) {
  * is told which one instead of a generic "not configured". Names no secret — only which setting
  * is absent — and only a signed-in caller ever sees it.
  */
+/**
+ * Drizzle wraps driver errors as "Failed query: <sql>" and puts the real Postgres error (message
+ * and code, e.g. 42703 undefined_column) in `cause`. Hints must read the whole chain.
+ */
+export function errorText(e: unknown): string {
+  const parts: string[] = [];
+  for (let cur: unknown = e, depth = 0; cur && depth < 5; depth++) {
+    const err = cur as { message?: unknown; code?: unknown; cause?: unknown };
+    if (err.message) parts.push(String(err.message));
+    if (err.code) parts.push(String(err.code));
+    if (typeof cur !== "object") parts.push(String(cur));
+    cur = err.cause;
+  }
+  return parts.join(" | ");
+}
+
 export function walletErrorHint(msg: string) {
   if (msg.includes("DATABASE_URL")) return "Signed in, but DATABASE_URL is not set on the server.";
   if (/hedera_account_id/i.test(msg) && /column|does not exist|42703/i.test(msg)) return "Signed in, but the wallets table predates Hedera accounts \u2014 the database needs `pnpm db:push`.";

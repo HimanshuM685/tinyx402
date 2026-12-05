@@ -15,6 +15,8 @@ export type PlatformWallet = {
   address: `0x${string}`;
   /** Hedera account owned by the same key; null when this deployment has no Hedera operator. */
   hedera: { accountId: string } | null;
+  /** Why the Hedera account is missing, when it should be there (e.g. schema not migrated). */
+  hederaError?: string;
   maxPerPayment: string;
 };
 type WalletState = { wallet: PlatformWallet | null; authEnabled: boolean; error?: string };
@@ -260,6 +262,9 @@ function AccountChip({ w }: { w: PlatformWallet }) {
             ))}
           </div>
           {w.hedera && <HederaAccount accountId={w.hedera.accountId} />}
+          {!w.hedera && w.hederaError && (
+            <p className="mt-2 border-t border-line pt-2 text-xs text-warn">Hedera account unavailable: {w.hederaError}</p>
+          )}
         </div>
         <Link href="/docs/networks#getting-test-funds" className="mt-3 block text-xs text-accent hover:underline">
           Get test funds

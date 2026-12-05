@@ -50,8 +50,18 @@ const clientFor = (n: Network) => {
 /** Network a new account is created on: the first Hedera chain in the registry (testnet today). */
 const homeNetwork = (): Network | undefined => HEDERA[0];
 
-export const hederaAccountsEnabled = () =>
-  !!homeNetwork() && !!process.env.HEDERA_OPERATOR_ID && !!process.env.HEDERA_OPERATOR_KEY;
+export const hederaAccountsEnabled = () => hederaDisabledReason() === null && !!homeNetwork();
+
+/**
+ * Why Google wallets get no Hedera account on this deployment, or null when they do. Creating an
+ * account is a paid transaction, so an existing funded testnet account (the operator) must pay.
+ */
+export function hederaDisabledReason(): string | null {
+  if (!homeNetwork()) return null; // no Hedera chain at all: nothing to explain
+  const missing = ["HEDERA_OPERATOR_ID", "HEDERA_OPERATOR_KEY"].filter((k) => !process.env[k]?.trim());
+  if (!missing.length) return null;
+  return `Hedera accounts are off on this deployment: ${missing.join(" / ")} (a funded Hedera testnet account that pays for account creation) ${missing.length > 1 ? "are" : "is"} not set.`;
+}
 
 /**
  * The user's Hedera account id, creating it on-chain on first call. Returns null when this
@@ -73,15 +83,22 @@ export async function ensureHederaAccount(userId: string): Promise<string | null
   const client = clientFor(homeNetwork()!).setOperator(operatorId, operatorKey);
   let created: string;
   try {
-    const res = await new AccountCreateTransaction()
-      .setECDSAKeyWithAlias(key.publicKey) // owned by the user's key; its 0x address is the alias
-      .setMaxAutomaticTokenAssociations(-1) // unlimited: USDC lands without an association step
-      .setInitialBalance(new Hbar(0))
-      .setAccountMemo("tinyx402 platform wallet")
-      .execute(client);
-    const receipt = await res.getReceipt(client);
-    if (!receipt.accountId) throw new Error("account creation returned no account id");
-    created = receipt.accountId.toString();
+    try {
+      const res = await new AccountCreateTransaction()
+        .setECDSAKeyWithAlias(key.publicKey) // owned by the user's key; its 0x address is the alias
+        .setMaxAutomaticTokenAssociations(-1) // unlimited: USDC lands without an association step
+        .setInitialBalance(new Hbar(0))
+        .setAccountMemo("tinyx402 platform wallet")
+        .execute(client);
+      const receipt = await res.getReceipt(client);
+      if (!receipt.accountId) throw new Error("account creation returned no account id");
+      created = receipt.accountId.toString();
+    } catch (e) {
+      // Name the operator: a wrong key (INVALID_SIGNATURE) or an empty one
+      // (INSUFFICIENT_PAYER_BALANCE) is a config problem, and this is where it surfaces.
+      const status = (e as { status?: { toString(): string } }).status?.toString() ?? (e as Error).message;
+      throw new Error(`operator ${operatorId} could not create the Hedera account: ${status}`, { cause: e });
+    }
   } finally {
     client.close();
   }
