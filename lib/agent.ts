@@ -14,12 +14,16 @@ export function agentPayload(input: z.infer<typeof AgentBody>) {
 
 type AgentEvent = { type: string; status?: string; result?: unknown; error?: string; run_id?: string };
 
-/** Relay TinyFish run-sse events; resolve with the result if COMPLETED, throw otherwise. */
+/**
+ * Relay TinyFish run-sse events; resolve with the COMPLETE event if COMPLETED, throw otherwise.
+ * COMPLETE itself is NOT emitted: it carries the result, so the caller sends it only after x402
+ * settlement or the Apify PPE charge succeeds. Emitting it first would leak the result for free.
+ */
 export async function relayAgent(upstream: Response, emit: Emit) {
   for await (const { data } of readSse(upstream.body!)) {
     const ev = data as AgentEvent;
     if (!ev?.type || ev.type === "HEARTBEAT") continue;
-    emit(ev.type.toLowerCase(), ev);
+    if (ev.type !== "COMPLETE") emit(ev.type.toLowerCase(), ev);
     if (ev.type === "COMPLETE") {
       if (ev.status === "COMPLETED") return ev;
       throw new Error(ev.error || `Run ${ev.status?.toLowerCase()}`);

@@ -142,6 +142,26 @@ The app is plain Node with no browser binaries, so any host works (`pnpm build &
 
 TinyFish bills the operator's wallet. Search (12,000/day) and Fetch (1,000 URLs/day) have free daily tiers. Research costs **$2 (deep) / $3 (max)** per completed run after 2 free runs a day, which is **above** the default x402 prices here. Datasets and Agent are metered. Adjust `lib/pricing.ts` before going to mainnet.
 
+## Running on Apify
+
+`.actor/` runs the app as an Apify **Standby / Server Actor** (`usesStandbyMode: true`). When `APIFY_IS_AT_HOME=1`, the x402 paywall is off: Apify already authenticated the caller, so each successful request is charged as a **pay-per-event** custom event (`lib/apify.ts`) instead. Failed responses (status ≥ 400), failed agent runs, and failed charges are never billed. Non-Apify deploys (Vercel, local) keep normal x402 behavior.
+
+Suggested Console prices (Publishing → Monetization; also documented in `.actor/pay_per_event.json`):
+
+| Event | Price | Charged |
+| --- | --- | --- |
+| `web-search` (primary) | $0.01 | `/v1/search` |
+| `web-fetch` | $0.015 | `/v1/fetch` |
+| `browser-session` | $0.03 | `/v1/browser` |
+| `agent-run` | $0.05 | `/v1/agent/run` and `/v1/agent/run-sse` (only on `COMPLETE`/`COMPLETED`) |
+| `dataset-row` | $0.02 | `/v1/datasets` × `target_rows` |
+| `apify-actor-start` | $0.00005 | keep the platform default |
+| `apify-default-dataset-item` | — | remove if unused (this Actor does not write the default dataset) |
+
+**Research is disabled on Apify by default.** TinyFish bills the operator $2–$3 per completed research run, so a Store caller could lose the operator money. To enable it, set `APIFY_ENABLE_RESEARCH=1` and add Console events `research` / `research-max` priced **above** TinyFish cost (e.g. $2.50 / $3.50).
+
+Callers hit the Actor's Standby URL with an Apify API token (`Authorization: Bearer …`). Paths stay chain-prefixed (`/api/arc/v1/search?…`) so the same OpenAPI/docs work; the chain segment is ignored for payment when PPE is active. The readiness probe is `GET /` with header `x-apify-container-server-readiness-probe` (answered in `proxy.ts`).
+
 ## Google login and platform wallets
 
 Google sign-in uses [Neon's managed Better Auth](https://neon.com/docs/auth/overview) (`@neon/auth`) and only exists for the web app. `/api/arc/v1/*` never reads a session: anyone can call it with an x402 payment.
@@ -166,7 +186,7 @@ Google sign-in uses [Neon's managed Better Auth](https://neon.com/docs/auth/over
 | --- | --- |
 | `pnpm dev` / `build` / `start` | Next.js |
 | `pnpm lint` / `typecheck` | |
-| `pnpm selftest` | asserts on prices and dynamic quotes, per-chain `accepts`/assets/domains, 6-decimal and Arc-minimum guards, per-chain custodial signatures, field stripping, SSE codec, agent relay, Bazaar docs. `X402_CHECK_URL=…` adds a live 402 and per-chain facilitator check |
+| `pnpm selftest` | asserts on prices and dynamic quotes, per-chain `accepts`/assets/domains, 6-decimal and Arc-minimum guards, per-chain custodial signatures, field stripping, SSE codec, agent relay, Apify PPE event keys / research gate / charge API shape, Bazaar docs. `X402_CHECK_URL=…` adds a live 402 and per-chain facilitator check |
 | `NETWORK=… pnpm pay <endpoint> …` | paid CLI client; `NETWORK` picks the chain and the URL prefix |
 | `pnpm bazaar:register` | list all endpoints in every advertised chain's Bazaar (run after each deploy; needs public `NEXT_PUBLIC_SITE_URL` and `PAY_TO_ADDRESS`) |
 | `pnpm db:push` | create the `runs` and `wallets` tables |

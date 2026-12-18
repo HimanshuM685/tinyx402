@@ -129,6 +129,71 @@ async function main() {
   const ag = AgentBody.parse({ url: "x.com", goal: "g", use_vault: true, profile_id: "p", agent_config: { max_steps: 10 } });
   assert.equal("use_vault" in ag || "profile_id" in ag, false);
   assert.equal(agentPayload(ag).agent_config.max_duration_seconds, 280);
+
+  // Apify Standby PPE: event keys, dataset-row counts, research gated behind opt-in.
+  const { APIFY_EVENTS, apifyEventFor, apifyCount, apifyRefusal, onApify, apifyResearchEnabled } = await import("../lib/apify");
+  assert.equal(onApify(), false); // selftest is not an Apify container
+  assert.deepEqual(APIFY_EVENTS, {
+    search: "web-search",
+    fetch: "web-fetch",
+    browser: "browser-session",
+    agent: "agent-run",
+    datasets: "dataset-row",
+    research: "research",
+    "research-max": "research-max",
+  });
+  assert.equal(apifyEventFor("search"), "web-search");
+  assert.equal(apifyEventFor("fetch"), "web-fetch");
+  assert.equal(apifyEventFor("browser"), "browser-session");
+  assert.equal(apifyEventFor("agent"), "agent-run");
+  assert.equal(apifyEventFor("datasets"), "dataset-row");
+  assert.equal(apifyCount("search"), 1);
+  assert.equal(apifyCount("datasets", { target_rows: 25 }), 25);
+  assert.equal(apifyCount("datasets", {}), 10); // default rows
+  assert.equal(apifyCount("datasets", { target_rows: 9999 }), 250); // clamped
+  assert.equal(apifyRefusal("search"), null);
+  assert.equal(apifyRefusal("research")?.status, 404);
+  assert.equal(apifyRefusal("research")?.error, "not_available_on_apify");
+  const prevResearch = process.env.APIFY_ENABLE_RESEARCH;
+  process.env.APIFY_ENABLE_RESEARCH = "1";
+  assert.equal(apifyResearchEnabled(), true);
+  assert.equal(apifyRefusal("research", { mode: "deep" }), null);
+  assert.equal(apifyEventFor("research", { mode: "deep" }), "research");
+  assert.equal(apifyEventFor("research", { mode: "max" }), "research-max");
+  if (prevResearch === undefined) delete process.env.APIFY_ENABLE_RESEARCH;
+  else process.env.APIFY_ENABLE_RESEARCH = prevResearch;
+
+  // Charge API shape: mock the Apify endpoint and ensure requestId + idempotency-key are sent.
+  {
+    const { apifyCharge } = await import("../lib/apify");
+    const prev = {
+      run: process.env.ACTOR_RUN_ID,
+      token: process.env.APIFY_TOKEN,
+      base: process.env.APIFY_API_BASE_URL,
+      fetch: globalThis.fetch,
+    };
+    process.env.ACTOR_RUN_ID = "run_test";
+    process.env.APIFY_TOKEN = "tok_test";
+    process.env.APIFY_API_BASE_URL = "https://apify.test";
+    let seen: { url: string; init: RequestInit } | null = null;
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      seen = { url: String(url), init: init ?? {} };
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch;
+    await apifyCharge({ headers: new Headers({ "x-actor-request-id": "req_abc" }) }, "web-search", 1);
+    assert.equal(seen!.url, "https://apify.test/v2/actor-runs/run_test/charge");
+    assert.equal((seen!.init.headers as Record<string, string>).Authorization, "Bearer tok_test");
+    assert.equal((seen!.init.headers as Record<string, string>)["idempotency-key"], "req_abc:web-search:1");
+    assert.deepEqual(JSON.parse(String(seen!.init.body)), { eventName: "web-search", count: 1, requestId: "req_abc" });
+    if (prev.run === undefined) delete process.env.ACTOR_RUN_ID;
+    else process.env.ACTOR_RUN_ID = prev.run;
+    if (prev.token === undefined) delete process.env.APIFY_TOKEN;
+    else process.env.APIFY_TOKEN = prev.token;
+    if (prev.base === undefined) delete process.env.APIFY_API_BASE_URL;
+    else process.env.APIFY_API_BASE_URL = prev.base;
+    globalThis.fetch = prev.fetch;
+  }
+
   assert.equal("prior_run_id" in ResearchBody.parse({ query: "q", prior_run_id: "x", session_id: "y" }), false);
   assert.equal(DatasetBody.safeParse({ target_rows: 5 }).success, false); // needs prompt or spec
   assert.equal(DatasetBody.parse({ prompt: "cafes in Oakland" }).target_rows, 10);
@@ -138,7 +203,7 @@ async function main() {
     new Response(lines.map((l) => `data: ${JSON.stringify(l)}\n\n`).join("") + ": ping\n\n");
   const seen: string[] = [];
   const ok = await relayAgent(sse([{ type: "STARTED" }, { type: "HEARTBEAT" }, { type: "COMPLETE", status: "COMPLETED", result: { a: 1 } }]), (e) => seen.push(e));
-  assert.deepEqual(seen, ["started", "complete"]);
+  assert.deepEqual(seen, ["started"]); // COMPLETE carries the result: the caller emits it after payment
   assert.deepEqual((ok as { result: unknown }).result, { a: 1 });
   await assert.rejects(relayAgent(sse([{ type: "COMPLETE", status: "FAILED", error: "boom" }]), () => {}), /boom/);
   await assert.rejects(relayAgent(sse([{ type: "STARTED" }]), () => {}), /ended before/);
@@ -334,6 +399,7 @@ async function main() {
   }
 
   // Proxy matcher: every page runs the OAuth verifier exchange, /api/* stays out of it.
+  // `/` must stay matched so the Apify readiness probe can short-circuit in proxy.ts.
   const { config: proxy } = await import("../proxy");
   const matched = (p: string) => new RegExp(`^${proxy.matcher[0]}$`).test(p);
   for (const p of ["/", "/playground", "/docs", "/docs/api/search", "/dashboard", "/llms.txt", "/apikeys"]) {
@@ -342,6 +408,7 @@ async function main() {
   for (const p of ["/api/arc/v1/search", "/api/whitechain/v1/search", "/api/wallet", "/_next/static/chunk.js"]) {
     assert.ok(!matched(p), `${p} should not pay for a session round-trip`);
   }
+  assert.ok(matched("/"), "Apify readiness probe hits GET / through the proxy");
 
   // Live x402 check (opt-in): X402_CHECK_URL=http://localhost:3000 pnpm selftest
   const live = process.env.X402_CHECK_URL;

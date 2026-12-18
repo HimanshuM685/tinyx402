@@ -15,4 +15,5 @@ ARG NEXT_PUBLIC_HEDERA_HBAR_PER_USD
 RUN pnpm build
 
 ENV NODE_ENV=production
-CMD ["sh", "-c", "pnpm start -p ${ACTOR_STANDBY_PORT:-${ACTOR_WEB_SERVER_PORT:-4321}}"]
+# Prefer ACTOR_WEB_SERVER_PORT (current Server Actor env); fall back to legacy ACTOR_STANDBY_PORT.
+CMD ["sh", "-c", "pnpm start -p ${ACTOR_WEB_SERVER_PORT:-${ACTOR_STANDBY_PORT:-4321}}"]
