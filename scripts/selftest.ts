@@ -266,6 +266,23 @@ async function main() {
     refuse({ network: "eip155:5042002" }, /Hedera/);
     assert.ok(!("error" in ha.checkHederaAuthorization({ ...ok, asset: "0.0.0", amount: toTinybars("10000") }, "0.0.12345", "0.0.11722455")));
 
+    // USDC association: Circle's faucet refuses accounts without an explicit record. The tx must
+    // name the user's account and exactly the chain's USDC, be paid by the operator, and carry
+    // the account owner's signature.
+    {
+      const { AccountId, TokenAssociateTransaction } = await import("@hiero-ledger/sdk");
+      const assoc = ha.buildUsdcAssociation("0.0.4242", hk, AccountId.fromString("0.0.2"));
+      const signedAssoc = Transaction.fromBytes((await assoc.sign(hk)).toBytes());
+      assert.ok(signedAssoc instanceof TokenAssociateTransaction);
+      const ta = signedAssoc as InstanceType<typeof TokenAssociateTransaction>;
+      assert.equal(ta.accountId!.toString(), "0.0.4242");
+      assert.deepEqual(ta.tokenIds!.map(String), ["0.0.429274"]);
+      assert.equal(ta.transactionId!.accountId!.toString(), "0.0.2", "operator pays");
+      assert.ok(hk.publicKey.verifyTransaction(signedAssoc), "account owner must sign");
+      assert.ok(ha.alreadyAssociated("TOKEN_ALREADY_ASSOCIATED_TO_ACCOUNT"));
+      assert.ok(!ha.alreadyAssociated("INSUFFICIENT_PAYER_BALANCE"));
+    }
+
     const b64 = await ha.buildSignedTransfer(hk, "0.0.4242", chk as Exclude<typeof chk, { error: string }>);
     const tx = Transaction.fromBytes(Buffer.from(b64, "base64"));
     assert.ok(tx instanceof TransferTransaction, "must be a plain TransferTransaction");

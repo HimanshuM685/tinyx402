@@ -4,8 +4,9 @@ import "server-only";
  *
  * The platform wallet's key is secp256k1 — exactly what a Hedera ECDSA account uses. So the SAME
  * key owns a Hedera account, created on-chain with that key as its EVM alias: the user keeps one
- * key and one 0x address, and gains a 0.0.x id. The account is created with unlimited automatic
- * token associations, so USDC can be sent to it straight away with no association step.
+ * key and one 0x address, and gains a 0.0.x id. It is also EXPLICITLY associated with USDC:
+ * unlimited auto-association slots are accepted by the network, but leave no association record,
+ * and Circle's faucet refuses to send to an account without one (nothing ever reaches the chain).
  *
  * Like the EVM side (lib/wallet.ts), the key only ever signs one thing here: a plain transfer of
  * an allowlisted asset to this deployment's HEDERA_PAY_TO, capped, naming the facilitator's
@@ -18,6 +19,7 @@ import {
   Client,
   Hbar,
   PrivateKey,
+  TokenAssociateTransaction,
   TokenId,
   TransactionId,
   TransferTransaction,
@@ -63,42 +65,121 @@ export function hederaDisabledReason(): string | null {
   return `Hedera accounts are off on this deployment: ${missing.join(" / ")} (a funded Hedera testnet account that pays for account creation) ${missing.length > 1 ? "are" : "is"} not set.`;
 }
 
+export type HederaAccountState = { accountId: string; usdcAssociated: boolean; error?: string };
+
+function operator() {
+  const operatorId = AccountId.fromString(process.env.HEDERA_OPERATOR_ID!);
+  const operatorKey = parseHederaKey(process.env.HEDERA_OPERATOR_KEY!, process.env.HEDERA_OPERATOR_KEY_TYPE);
+  return { operatorId, operatorKey, client: clientFor(homeNetwork()!).setOperator(operatorId, operatorKey) };
+}
+
+const statusOf = (e: unknown) => (e as { status?: { toString(): string } }).status?.toString() ?? (e as Error).message;
+
 /**
- * The user's Hedera account id, creating it on-chain on first call. Returns null when this
- * deployment has no operator account configured. The operator pays the creation fee.
+ * USDC association for `accountId`, paid by `payer` (the operator) and signed by the account's own
+ * key. Built and frozen offline (no network), so selftest can decode it.
  */
-export async function ensureHederaAccount(userId: string): Promise<string | null> {
+export function buildUsdcAssociation(accountId: string, userKey: PrivateKey, payer: AccountId, n: Network = homeNetwork()!) {
+  const c = CHAINS[n];
+  const tx = new TokenAssociateTransaction()
+    .setAccountId(AccountId.fromString(accountId))
+    .setTokenIds([TokenId.fromString(c.asset.address)])
+    .setTransactionId(TransactionId.generate(payer));
+  const client = clientFor(n);
+  try {
+    tx.freezeWith(client);
+  } finally {
+    client.close();
+  }
+  return tx;
+}
+
+export const alreadyAssociated = (status: string) => /TOKEN_ALREADY_ASSOCIATED_TO_ACCOUNT/.test(status);
+
+const associated = new Set<string>(); // per process: avoids a mirror call on every /api/wallet poll
+
+/** Mirror-node check: does the account have an association record for the chain's USDC? */
+async function hasUsdcAssociation(accountId: string): Promise<boolean> {
+  const c = CHAINS[homeNetwork()!];
+  if (c.kind !== "hedera") return false;
+  const res = await fetch(`${c.mirrorNode}/api/v1/accounts/${accountId}/tokens?token.id=${c.asset.address}`, {
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!res.ok) throw new Error(`mirror node HTTP ${res.status}`);
+  const body = (await res.json()) as { tokens?: unknown[] };
+  return !!body.tokens?.length;
+}
+
+/** Associates the user's account with USDC (operator pays, user's key signs). Idempotent. */
+export async function associateUsdc(accountId: string, userKey: PrivateKey) {
+  const { operatorId, client } = operator();
+  try {
+    const tx = buildUsdcAssociation(accountId, userKey, operatorId);
+    // The account's own key must sign; execute() adds the operator's signature as fee payer.
+    const res = await (await tx.sign(userKey)).execute(client);
+    await res.getReceipt(client);
+  } catch (e) {
+    if (!alreadyAssociated(statusOf(e))) {
+      throw new Error(`operator ${operatorId} could not associate ${accountId} with USDC: ${statusOf(e)}`, { cause: e });
+    }
+  } finally {
+    client.close();
+  }
+  associated.add(accountId);
+}
+
+/** Makes sure an existing account can receive USDC; never throws (the wallet must still load). */
+async function ensureUsdc(accountId: string, userKey: () => PrivateKey): Promise<HederaAccountState> {
+  if (associated.has(accountId)) return { accountId, usdcAssociated: true };
+  try {
+    if (await hasUsdcAssociation(accountId)) {
+      associated.add(accountId);
+      return { accountId, usdcAssociated: true };
+    }
+    if (!hederaAccountsEnabled()) {
+      return { accountId, usdcAssociated: false, error: hederaDisabledReason() ?? "Hedera operator not configured" };
+    }
+    await associateUsdc(accountId, userKey());
+    return { accountId, usdcAssociated: true };
+  } catch (e) {
+    console.error("hedera usdc association:", e);
+    return { accountId, usdcAssociated: false, error: (e as Error).message };
+  }
+}
+
+/**
+ * The user's Hedera account, creating it on-chain on first call and making sure it is associated
+ * with USDC (also for accounts created before association was added). Returns null when this
+ * deployment has no operator account configured and the user has no account yet.
+ */
+export async function ensureHederaAccount(userId: string): Promise<HederaAccountState | null> {
   if (!db) throw new Error("DATABASE_URL is not set");
   const [row] = await db
     .select({ hederaAccountId: wallets.hederaAccountId, encryptedKey: wallets.encryptedKey })
     .from(wallets)
     .where(eq(wallets.userId, userId));
   if (!row) throw new Error("no platform wallet");
-  if (row.hederaAccountId) return row.hederaAccountId;
+  const userKey = () => userHederaKey(decrypt(row.encryptedKey, userId));
+  if (row.hederaAccountId) return ensureUsdc(row.hederaAccountId, userKey);
   if (!hederaAccountsEnabled()) return null;
 
-  const key = userHederaKey(decrypt(row.encryptedKey, userId));
-  const operatorId = AccountId.fromString(process.env.HEDERA_OPERATOR_ID!);
-  const operatorKey = parseHederaKey(process.env.HEDERA_OPERATOR_KEY!, process.env.HEDERA_OPERATOR_KEY_TYPE);
-  const client = clientFor(homeNetwork()!).setOperator(operatorId, operatorKey);
+  const key = userKey();
+  const { operatorId, client } = operator();
   let created: string;
   try {
-    try {
-      const res = await new AccountCreateTransaction()
-        .setECDSAKeyWithAlias(key.publicKey) // owned by the user's key; its 0x address is the alias
-        .setMaxAutomaticTokenAssociations(-1) // unlimited: USDC lands without an association step
-        .setInitialBalance(new Hbar(0))
-        .setAccountMemo("tinyx402 platform wallet")
-        .execute(client);
-      const receipt = await res.getReceipt(client);
-      if (!receipt.accountId) throw new Error("account creation returned no account id");
-      created = receipt.accountId.toString();
-    } catch (e) {
-      // Name the operator: a wrong key (INVALID_SIGNATURE) or an empty one
-      // (INSUFFICIENT_PAYER_BALANCE) is a config problem, and this is where it surfaces.
-      const status = (e as { status?: { toString(): string } }).status?.toString() ?? (e as Error).message;
-      throw new Error(`operator ${operatorId} could not create the Hedera account: ${status}`, { cause: e });
-    }
+    const res = await new AccountCreateTransaction()
+      .setECDSAKeyWithAlias(key.publicKey) // owned by the user's key; its 0x address is the alias
+      .setMaxAutomaticTokenAssociations(-1) // other tokens can still land without a step
+      .setInitialBalance(new Hbar(0))
+      .setAccountMemo("tinyx402 platform wallet")
+      .execute(client);
+    const receipt = await res.getReceipt(client);
+    if (!receipt.accountId) throw new Error("account creation returned no account id");
+    created = receipt.accountId.toString();
+  } catch (e) {
+    // Name the operator: a wrong key (INVALID_SIGNATURE) or an empty one
+    // (INSUFFICIENT_PAYER_BALANCE) is a config problem, and this is where it surfaces.
+    throw new Error(`operator ${operatorId} could not create the Hedera account: ${statusOf(e)}`, { cause: e });
   } finally {
     client.close();
   }
@@ -110,9 +191,12 @@ export async function ensureHederaAccount(userId: string): Promise<string | null
     .set({ hederaAccountId: created })
     .where(and(eq(wallets.userId, userId), isNull(wallets.hederaAccountId)))
     .returning({ id: wallets.hederaAccountId });
-  if (stored?.id) return stored.id;
-  const [winner] = await db.select({ id: wallets.hederaAccountId }).from(wallets).where(eq(wallets.userId, userId));
-  return winner?.id ?? created;
+  let accountId = stored?.id;
+  if (!accountId) {
+    const [winner] = await db.select({ id: wallets.hederaAccountId }).from(wallets).where(eq(wallets.userId, userId));
+    accountId = winner?.id ?? created;
+  }
+  return ensureUsdc(accountId, () => key);
 }
 
 // ---- signing ----

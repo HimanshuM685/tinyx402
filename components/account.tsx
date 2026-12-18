@@ -15,7 +15,7 @@ export type PlatformWallet = {
   user: { name: string; email: string; image?: string | null };
   address: `0x${string}`;
   /** Hedera account owned by the same key; null when this deployment has no Hedera operator. */
-  hedera: { accountId: string } | null;
+  hedera: { accountId: string; usdcAssociated: boolean } | null;
   /** Why the Hedera account is missing, when it should be there (e.g. schema not migrated). */
   hederaError?: string;
   maxPerPayment: string;
@@ -207,7 +207,7 @@ function Balance({ address, network }: { address: `0x${string}`; network: EvmNet
 const HEDERA_NET = NETWORKS.find((n) => CHAINS[n].kind === "hedera");
 
 /** The Hedera side of the platform wallet: id, balances, and where to send USDC. */
-function HederaAccount({ accountId }: { accountId: string }) {
+function HederaAccount({ accountId, usdcAssociated, error }: { accountId: string; usdcAssociated: boolean; error?: string }) {
   const bal = useQuery({ queryKey: hederaBalanceKey(accountId), queryFn: () => hederaBalances(accountId), ...BALANCE_QUERY });
   if (!HEDERA_NET) return null;
   const c = CHAINS[HEDERA_NET];
@@ -230,10 +230,16 @@ function HederaAccount({ accountId }: { accountId: string }) {
         <span className="text-muted">HBAR</span>
         <span>{bal.data?.hbar === undefined ? "–" : formatAmount(bal.data.hbar, HEDERA_NET, 8)}</span>
       </p>
-      {usdc === BigInt(0) && (
+      {!usdcAssociated && (
+        <p className="mt-2 rounded-md bg-warn/10 px-2 py-1.5 text-xs text-warn">
+          {error ? `Can't receive USDC yet: ${error}` : "Preparing your Hedera account for USDC…"}
+        </p>
+      )}
+      {usdcAssociated && usdc === BigInt(0) && (
         <p className="mt-2 rounded-md bg-accent-soft/60 px-2 py-1.5 text-xs">
-          Send <strong>USDC on Hedera Testnet</strong> to <span className="font-mono">{accountId}</span> (or to your 0x address on Hedera; it is the same account) to pay on Hedera.{" "}
-          <a href="https://faucet.circle.com" target="_blank" rel="noreferrer" className="text-accent underline">faucet.circle.com</a> → Hedera Testnet → paste this id. No HBAR needed. It shows here within a few seconds.
+          Ready for USDC.{" "}
+          <a href="https://faucet.circle.com" target="_blank" rel="noreferrer" className="text-accent underline">faucet.circle.com</a> → Network:{" "}
+          <strong>Hedera Testnet</strong> → address <span className="font-mono">{accountId}</span> → Send. It shows here within ~15 s. No HBAR needed.
         </p>
       )}
     </div>
@@ -266,7 +272,7 @@ function AccountChip({ w }: { w: PlatformWallet }) {
               <Balance key={n} address={w.address} network={n} />
             ))}
           </div>
-          {w.hedera && <HederaAccount accountId={w.hedera.accountId} />}
+          {w.hedera && <HederaAccount accountId={w.hedera.accountId} usdcAssociated={w.hedera.usdcAssociated} error={w.hederaError} />}
           {!w.hedera && w.hederaError && (
             <p className="mt-2 border-t border-line pt-2 text-xs text-warn">Hedera account unavailable: {w.hederaError}</p>
           )}

@@ -15,13 +15,13 @@ export async function GET() {
     const address = await getOrCreateWallet(user.id);
     // Same key, Hedera account: created on-chain on first visit (also for existing users). A
     // failure here must not take the EVM wallet down with it — Hedera just shows as unavailable.
-    let hedera: { accountId: string } | null = null;
+    let hedera: { accountId: string; usdcAssociated: boolean } | null = null;
     let hederaError: string | undefined;
     try {
-      const accountId = await ensureHederaAccount(user.id);
-      hedera = accountId ? { accountId } : null;
+      const state = await ensureHederaAccount(user.id);
+      hedera = state ? { accountId: state.accountId, usdcAssociated: state.usdcAssociated } : null;
       // null without an error means "switched off": say so instead of silently omitting Hedera.
-      if (!hedera) hederaError = hederaDisabledReason() ?? undefined;
+      hederaError = state ? state.error : (hederaDisabledReason() ?? undefined);
     } catch (e) {
       // Never let Hedera take the EVM wallet down: report it next to the wallet instead.
       const msg = errorText(e);

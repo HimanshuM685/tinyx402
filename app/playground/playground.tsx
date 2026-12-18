@@ -119,7 +119,7 @@ export function Playground() {
   const funds = hedera ? (payHbar ? hbal.data?.hbar : (hUsdc ?? undefined)) : (bal.data as bigint | undefined);
   // Only a successful mirror-node answer can say "not associated"; a failed one stays unknown.
   const notAssociated = !!hedera && !onPlatform && !payHbar && hbal.isSuccess && hbal.data.usdc === null;
-  const needsFunding = !!hedera && onPlatform && !payHbar && hUsdc === BigInt(0);
+  const needsFunding = !!hedera && onPlatform && !payHbar && hUsdc === BigInt(0) && !!platformHedera?.usdcAssociated;
   // The cap is entered in USD; on Hedera HBAR it is converted at the same fixed rate as prices.
   // Free text, so it can be "", "." or "abc" mid-typing: never let that reach BigInt.
   const capNum = Number(cap);

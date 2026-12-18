@@ -1,0 +1,9 @@
+{
+  "actorSpecification": 1,
+  "name": "tinyx402",
+  "title": "tinyx402",
+  "version": "0.1",
+  "buildTag": "latest",
+  "usesStandbyMode": true,
+  "dockerfile": "./Dockerfile"
+}
