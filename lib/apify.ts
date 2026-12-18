@@ -27,6 +27,9 @@ export const onApify = () => process.env.APIFY_IS_AT_HOME === "1";
  */
 export const apifyResearchEnabled = () => process.env.APIFY_ENABLE_RESEARCH === "1";
 
+/** TinyFish bills per agent step and reports no step count, so a flat agent-run price assumes this cap. */
+export const APIFY_AGENT_MAX_STEPS = 20;
+
 /** Pay-per-event keys charged on successful responses (status < 400 / COMPLETED agent runs). */
 export const APIFY_EVENTS = {
   search: "web-search",

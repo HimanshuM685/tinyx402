@@ -130,9 +130,14 @@ async function main() {
   assert.equal("use_vault" in ag || "profile_id" in ag, false);
   assert.equal(agentPayload(ag).agent_config.max_duration_seconds, 280);
 
-  // Apify Standby PPE: event keys, dataset-row counts, research gated behind opt-in.
-  const { APIFY_EVENTS, apifyEventFor, apifyCount, apifyRefusal, onApify, apifyResearchEnabled } = await import("../lib/apify");
+  // Apify Standby PPE: event keys, dataset-row counts, research gated behind opt-in, agent step cap.
+  const { APIFY_EVENTS, APIFY_AGENT_MAX_STEPS, apifyEventFor, apifyCount, apifyRefusal, onApify, apifyResearchEnabled } =
+    await import("../lib/apify");
   assert.equal(onApify(), false); // selftest is not an Apify container
+  assert.equal(agentPayload(ag, false).agent_config.max_steps, 10);
+  assert.equal(agentPayload(AgentBody.parse({ url: "x.com", goal: "g", agent_config: { max_steps: 500 } }), true).agent_config.max_steps, APIFY_AGENT_MAX_STEPS);
+  assert.equal(agentPayload(AgentBody.parse({ url: "x.com", goal: "g" }), true).agent_config.max_steps, APIFY_AGENT_MAX_STEPS);
+  assert.equal(agentPayload(AgentBody.parse({ url: "x.com", goal: "g" }), false).agent_config.max_steps, undefined);
   assert.deepEqual(APIFY_EVENTS, {
     search: "web-search",
     fetch: "web-fetch",
