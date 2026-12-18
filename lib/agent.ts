@@ -23,9 +23,8 @@ type AgentEvent = { type: string; status?: string; result?: unknown; error?: str
 
 /**
  * Relay TinyFish run-sse events; resolve with the COMPLETE event if COMPLETED, throw otherwise.
- * COMPLETE itself is NOT emitted: it carries the result, so the caller sends it only after the
- * payment settled (x402) or the event was charged (Apify). Emitting it first gave the result away
- * whenever settlement then failed.
+ * COMPLETE itself is NOT emitted: it carries the result, so the caller sends it only after x402
+ * settlement or the Apify PPE charge succeeds. Emitting it first would leak the result for free.
  */
 export async function relayAgent(upstream: Response, emit: Emit) {
   for await (const { data } of readSse(upstream.body!)) {

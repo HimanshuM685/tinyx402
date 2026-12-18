@@ -2,8 +2,11 @@
   "actorSpecification": 1,
   "name": "tinyx402",
   "title": "tinyx402",
+  "description": "TinyFish web APIs (search, fetch, agent, datasets, browser) as an Apify Standby server. Pay per event on Apify; x402 stablecoin payments elsewhere.",
   "version": "0.1",
   "buildTag": "latest",
   "usesStandbyMode": true,
-  "dockerfile": "./Dockerfile"
+  "dockerfile": "./Dockerfile",
+  "minMemoryMbytes": 512,
+  "maxMemoryMbytes": 2048
 }

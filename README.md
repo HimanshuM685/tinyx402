@@ -144,19 +144,23 @@ TinyFish bills the operator's wallet. Search (12,000/day) and Fetch (1,000 URLs/
 
 ## Running on Apify
 
-`.actor/` runs the app as a Standby Actor. On Apify (`APIFY_IS_AT_HOME=1`) the x402 paywall is off: callers are already Apify users, so each successful call is charged as an Apify pay-per-event event instead (`lib/apify.ts`). A failed call, or a failed charge, returns 400 or higher and charges nothing.
+`.actor/` runs the app as an Apify **Standby / Server Actor** (`usesStandbyMode: true`). When `APIFY_IS_AT_HOME=1`, the x402 paywall is off: Apify already authenticated the caller, so each successful request is charged as a **pay-per-event** custom event (`lib/apify.ts`) instead. Failed responses (status ≥ 400), failed agent runs, and failed charges are never billed. Non-Apify deploys (Vercel, local) keep normal x402 behavior. Agent runs are capped at 20 steps on Apify so a flat `agent-run` price stays bounded.
 
-Monetization settings to enter in Apify Console (pricing: same price for everyone):
+Suggested Console prices (Publishing → Monetization; also documented in `.actor/pay_per_event.json`):
 
 | Event | Price | Charged |
 | --- | --- | --- |
-| `agent-run` (primary) | $0.40 | per completed agent run, `max_steps` capped at 20 |
-| `fetch-url` | $0.003 | per URL that came back |
-| `search` | $0.008 | per search |
-| `apify-actor-start` | $0.00005 | keep the default |
-| `apify-default-dataset-item` | — | remove: the Actor never writes to its dataset |
+| `web-search` (primary) | $0.01 | `/v1/search` |
+| `web-fetch` | $0.015 | `/v1/fetch` |
+| `browser-session` | $0.03 | `/v1/browser` |
+| `agent-run` | $0.05 | `/v1/agent/run` and `/v1/agent/run-sse` (only on `COMPLETE`/`COMPLETED`) |
+| `dataset-row` | $0.02 | `/v1/datasets` × `target_rows` |
+| `apify-actor-start` | $0.00005 | keep the platform default |
+| `apify-default-dataset-item` | — | remove if unused (this Actor does not write the default dataset) |
 
-Research, Datasets and Browser answer `404 not_available_on_apify`: their TinyFish cost ($2–3 per brief, $0.10 per row, $0.002 per minute) isn't covered by a flat event price. Free-plan users (`APIFY_USER_IS_PAYING` unset) get search and fetch only, because Apify pays developers nothing for them while TinyFish still bills every call. Charges go to `POST /v2/actor-runs/{id}/charge` directly, forwarding `X-Actor-Request-ID`, so single- and multi-tenant runs both work.
+**Research is disabled on Apify by default.** TinyFish bills the operator $2–$3 per completed research run, so a Store caller could lose the operator money. To enable it, set `APIFY_ENABLE_RESEARCH=1` and add Console events `research` / `research-max` priced **above** TinyFish cost (e.g. $2.50 / $3.50).
+
+Callers hit the Actor's Standby URL with an Apify API token (`Authorization: Bearer …`). Paths stay chain-prefixed (`/api/arc/v1/search?…`) so the same OpenAPI/docs work; the chain segment is ignored for payment when PPE is active. The readiness probe is `GET /` with header `x-apify-container-server-readiness-probe` (answered in `proxy.ts`).
 
 ## Google login and platform wallets
 
@@ -182,7 +186,7 @@ Google sign-in uses [Neon's managed Better Auth](https://neon.com/docs/auth/over
 | --- | --- |
 | `pnpm dev` / `build` / `start` | Next.js |
 | `pnpm lint` / `typecheck` | |
-| `pnpm selftest` | asserts on prices and dynamic quotes, per-chain `accepts`/assets/domains, 6-decimal and Arc-minimum guards, per-chain custodial signatures, field stripping, SSE codec, agent relay, Bazaar docs. `X402_CHECK_URL=…` adds a live 402 and per-chain facilitator check |
+| `pnpm selftest` | asserts on prices and dynamic quotes, per-chain `accepts`/assets/domains, 6-decimal and Arc-minimum guards, per-chain custodial signatures, field stripping, SSE codec, agent relay, Apify PPE event keys / research gate / charge API shape, Bazaar docs. `X402_CHECK_URL=…` adds a live 402 and per-chain facilitator check |
 | `NETWORK=… pnpm pay <endpoint> …` | paid CLI client; `NETWORK` picks the chain and the URL prefix |
 | `pnpm bazaar:register` | list all endpoints in every advertised chain's Bazaar (run after each deploy; needs public `NEXT_PUBLIC_SITE_URL` and `PAY_TO_ADDRESS`) |
 | `pnpm db:push` | create the `runs` and `wallets` tables |

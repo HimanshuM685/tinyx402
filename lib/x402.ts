@@ -29,7 +29,7 @@ import { sseResponse, type Emit } from "./sse";
 import { issues, SearchQuery, FetchBody, AgentBody, ResearchBody, DatasetBody, BrowserBody } from "./schemas";
 import { DEFAULTS, buildRequest, type Id } from "./playground";
 import { upstreamFailure, UpstreamError } from "./tinyfish";
-import { APIFY_EVENTS, apifyCharge, apifyCount, apifyRefusal, onApify } from "./apify";
+import { apifyCharge, apifyCount, apifyEventFor, apifyRefusal, onApify } from "./apify";
 
 // Only a real public URL: a localhost icon in a Bazaar listing is worse than none.
 const SITE = process.env.NEXT_PUBLIC_SITE_URL;
@@ -138,7 +138,7 @@ async function readInput(req: NextRequest) {
   return req.clone().json().catch(() => null);
 }
 
-/** withX402 (settles only on status < 400) + rate limit + run log. */
+/** withX402 (settles only on status < 400) + rate limit + run log. On Apify Standby: PPE instead. */
 export function paidRoute(product: Product, description: string, handler: Handler): RouteHandler {
   // Memoised per chain, not per module: the route config now differs by chain, so one cached
   // wrapper would serve every chain the first caller's quote.
@@ -183,18 +183,19 @@ export function paidRoute(product: Product, description: string, handler: Handle
 }
 
 /**
- * Apify: no x402. The platform has already authenticated the caller, so run the handler and, if it
- * succeeded, charge the Apify event before the response leaves. A failed charge (for example the
- * user's spending limit) withholds the result, like a failed x402 settlement does.
+ * Apify Standby: no x402. The platform authenticated the caller; run the handler and, on success
+ * (status < 400), charge the matching PPE event before the response leaves. A failed charge
+ * withholds the result, the same way a failed x402 settlement does.
  */
 async function apifyRoute(product: Product, req: NextRequest, chain: ChainCtx, handler: Handler) {
-  const refused = apifyRefusal(product);
+  const input = await readInput(req);
+  const refused = apifyRefusal(product, input);
   if (refused) return NextResponse.json({ error: refused.error, message: refused.message, charged: false }, { status: refused.status });
+  const eventName = apifyEventFor(product, input)!;
   const res = await handler(req, chain);
   if (res.status >= 400) return res;
-  const output = await res.clone().json().catch(() => null);
   try {
-    await apifyCharge(req, APIFY_EVENTS[product]!, apifyCount(product, output));
+    await apifyCharge(req, eventName, apifyCount(product, input));
   } catch (e) {
     console.error(e);
     return NextResponse.json({ error: "charge_failed", message: "Apify could not charge this call", charged: false }, { status: 402 });
@@ -307,7 +308,7 @@ export function paidStream<T>(
         { request: ctx },
       );
       const paymentResponse = settle.success ? settle.headers["PAYMENT-RESPONSE"] ?? settle.headers["payment-response"] : undefined;
-      // The result goes out only once it is paid for (relay holds COMPLETE back for this).
+      // COMPLETE carries the result: emit only after settlement so a failed settle can't leak it.
       if (settle.success) emit("complete", output);
       else emit("error", { error: "settlement_failed", message: settle.errorReason, charged: false });
       emit("payment", {
@@ -338,7 +339,7 @@ export function paidStream<T>(
   };
 }
 
-/** Apify variant of paidStream: no x402; charge the event after the run completes, then send the result. */
+/** Apify variant of paidStream: no x402; charge agent-run after COMPLETE/COMPLETED, then emit result. */
 async function apifyStream<T>(
   product: Product,
   req: NextRequest,
@@ -348,6 +349,7 @@ async function apifyStream<T>(
 ) {
   const refused = apifyRefusal(product);
   if (refused) return NextResponse.json({ error: refused.error, message: refused.message, charged: false }, { status: refused.status });
+  const eventName = apifyEventFor(product)!;
   const parsed = schema.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return badRequest("Invalid body", issues(parsed.error));
   const abort = new AbortController();
@@ -368,13 +370,14 @@ async function apifyStream<T>(
       return;
     }
     try {
-      await apifyCharge(req, APIFY_EVENTS[product]!, 1);
+      await apifyCharge(req, eventName, 1);
     } catch (e) {
       console.error(e);
       emit("error", { error: "charge_failed", message: "Apify could not charge this run", charged: false });
       return;
     }
     emit("complete", output);
+    emit("payment", { provider: "apify", eventName, success: true });
     emit("done", { ok: true });
   });
 }

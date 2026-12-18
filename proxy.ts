@@ -18,6 +18,10 @@ import { authConfig } from "./lib/auth/server"; // relative: scripts/selftest.ts
 const NO_LOGIN_PAGE = "https://login.invalid/unused";
 
 export default async function proxy(request: NextRequest) {
+  // Apify Standby readiness probe (GET / + this header). Answer immediately — never auth/x402/charge.
+  if (request.headers.get("x-apify-container-server-readiness-probe")) {
+    return new NextResponse("ok", { status: 200, headers: { "Content-Type": "text/plain" } });
+  }
   if (!authConfig) return NextResponse.next(); // Google login not configured
 
   const result = await processAuthMiddleware({
