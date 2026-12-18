@@ -144,7 +144,7 @@ TinyFish bills the operator's wallet. Search (12,000/day) and Fetch (1,000 URLs/
 
 ## Running on Apify
 
-`.actor/` runs the app as an Apify **Standby / Server Actor** (`usesStandbyMode: true`). When `APIFY_IS_AT_HOME=1`, the x402 paywall is off: Apify already authenticated the caller, so each successful request is charged as a **pay-per-event** custom event (`lib/apify.ts`) instead. Failed responses (status ≥ 400), failed agent runs, and failed charges are never billed. Non-Apify deploys (Vercel, local) keep normal x402 behavior. Agent runs are capped at 20 steps on Apify so a flat `agent-run` price stays bounded.
+`.actor/` runs the app as an Apify **Standby / Server Actor** (`usesStandbyMode: true`). Store listing copy, input/output schemas, and curl examples live in [`.actor/README.md`](.actor/README.md). When `APIFY_IS_AT_HOME=1`, the x402 paywall is off: Apify already authenticated the caller, so each successful request is charged as a **pay-per-event** custom event (`lib/apify.ts`) instead. Failed responses (status ≥ 400), failed agent runs, and failed charges are never billed. Non-Apify deploys (Vercel, local) keep normal x402 behavior. Agent runs are capped at 20 steps on Apify so a flat `agent-run` price stays bounded.
 
 Suggested Console prices (Publishing → Monetization; also documented in `.actor/pay_per_event.json`):
 

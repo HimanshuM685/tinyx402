@@ -1,0 +1,248 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "tinyx402 Standby API",
+    "version": "0.1.0",
+    "description": "TinyFish web APIs (Search, Fetch, Agent, Datasets, Browser) as an Apify Server Actor. Authenticate with an Apify API token. Successful calls are billed as pay-per-event charges; failed responses (HTTP ≥ 400) are not charged. Paths keep a chain prefix (/api/arc/… or /api/whitechain/…) for OpenAPI compatibility; on Apify the chain segment does not select a payment rail."
+  },
+  "servers": [
+    {
+      "url": "https://tinyx402.apify.actor",
+      "description": "Apify Standby / Server Actor URL (replaced at display time)"
+    }
+  ],
+  "security": [{ "apifyToken": [] }],
+  "components": {
+    "securitySchemes": {
+      "apifyToken": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "Apify API token",
+        "description": "Apify API token: Authorization: Bearer <APIFY_TOKEN>"
+      }
+    }
+  },
+  "paths": {
+    "/": {
+      "get": {
+        "operationId": "readiness",
+        "summary": "Readiness / health",
+        "description": "Apify readiness probe uses header x-apify-container-server-readiness-probe. Normal GET / returns the web app.",
+        "security": [],
+        "responses": {
+          "200": { "description": "OK" }
+        }
+      }
+    },
+    "/api/openapi": {
+      "get": {
+        "operationId": "getOpenApi",
+        "summary": "OpenAPI document",
+        "security": [],
+        "responses": {
+          "200": { "description": "OpenAPI 3.1 JSON" }
+        }
+      }
+    },
+    "/llms.txt": {
+      "get": {
+        "operationId": "getLlmsTxt",
+        "summary": "llms.txt for AI agents",
+        "security": [],
+        "responses": {
+          "200": { "description": "Plain-text endpoint map" }
+        }
+      }
+    },
+    "/api/arc/v1/search": {
+      "get": {
+        "operationId": "webSearch",
+        "summary": "Web search",
+        "description": "Structured web search. Charges event web-search ($0.01) on success.",
+        "parameters": [
+          {
+            "name": "query",
+            "in": "query",
+            "required": true,
+            "schema": { "type": "string", "minLength": 1, "maxLength": 2000 }
+          },
+          {
+            "name": "purpose",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "string", "maxLength": 2000 }
+          },
+          {
+            "name": "location",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "string", "minLength": 2, "maxLength": 2 },
+            "description": "ISO country code, e.g. US"
+          },
+          {
+            "name": "language",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": { "description": "Search results JSON" },
+          "400": { "description": "Invalid input (not charged)" }
+        }
+      }
+    },
+    "/api/arc/v1/fetch": {
+      "post": {
+        "operationId": "webFetch",
+        "summary": "Web fetch",
+        "description": "Extract clean content from 1–10 URLs. Charges event web-fetch ($0.015) on success.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["urls"],
+                "properties": {
+                  "urls": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 10,
+                    "items": { "type": "string", "format": "uri" }
+                  },
+                  "format": {
+                    "type": "string",
+                    "enum": ["markdown", "html", "json"],
+                    "default": "markdown"
+                  },
+                  "purpose": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Extracted content" },
+          "400": { "description": "Invalid input (not charged)" }
+        }
+      }
+    },
+    "/api/arc/v1/agent/run": {
+      "post": {
+        "operationId": "agentRun",
+        "summary": "Browser agent run",
+        "description": "Goal-based browser automation. Charges event agent-run ($0.05) only when the run completes successfully. Cap is 20 steps on Apify.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["url", "goal"],
+                "properties": {
+                  "url": { "type": "string" },
+                  "goal": { "type": "string" },
+                  "browser_profile": {
+                    "type": "string",
+                    "enum": ["lite", "stealth"]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Agent result JSON" },
+          "400": { "description": "Invalid input (not charged)" }
+        }
+      }
+    },
+    "/api/arc/v1/agent/run-sse": {
+      "post": {
+        "operationId": "agentRunSse",
+        "summary": "Browser agent run (SSE)",
+        "description": "Streaming agent run. Same pricing as /agent/run; charged only on COMPLETE/COMPLETED.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["url", "goal"],
+                "properties": {
+                  "url": { "type": "string" },
+                  "goal": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "text/event-stream of agent events",
+            "content": { "text/event-stream": {} }
+          }
+        }
+      }
+    },
+    "/api/arc/v1/datasets": {
+      "post": {
+        "operationId": "createDataset",
+        "summary": "Create web dataset",
+        "description": "Structured dataset filled from the web. Charges event dataset-row ($0.02) × target_rows on acceptance.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "prompt": { "type": "string", "minLength": 3 },
+                  "target_rows": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "default": 10
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Dataset job accepted (poll free follow-up URLs)" },
+          "400": { "description": "Invalid input (not charged)" }
+        }
+      }
+    },
+    "/api/arc/v1/browser": {
+      "post": {
+        "operationId": "browserSession",
+        "summary": "Remote browser session",
+        "description": "Start a CDP browser session. Charges event browser-session ($0.03) on success.",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "url": { "type": "string" },
+                  "timeout_seconds": {
+                    "type": "integer",
+                    "minimum": 5,
+                    "maximum": 3600
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Session credentials / CDP endpoint" },
+          "400": { "description": "Invalid input (not charged)" }
+        }
+      }
+    }
+  }
+}
