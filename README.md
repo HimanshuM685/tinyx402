@@ -142,6 +142,22 @@ The app is plain Node with no browser binaries, so any host works (`pnpm build &
 
 TinyFish bills the operator's wallet. Search (12,000/day) and Fetch (1,000 URLs/day) have free daily tiers. Research costs **$2 (deep) / $3 (max)** per completed run after 2 free runs a day, which is **above** the default x402 prices here. Datasets and Agent are metered. Adjust `lib/pricing.ts` before going to mainnet.
 
+## Running on Apify
+
+`.actor/` runs the app as a Standby Actor. On Apify (`APIFY_IS_AT_HOME=1`) the x402 paywall is off: callers are already Apify users, so each successful call is charged as an Apify pay-per-event event instead (`lib/apify.ts`). A failed call, or a failed charge, returns 400 or higher and charges nothing.
+
+Monetization settings to enter in Apify Console (pricing: same price for everyone):
+
+| Event | Price | Charged |
+| --- | --- | --- |
+| `agent-run` (primary) | $0.40 | per completed agent run, `max_steps` capped at 20 |
+| `fetch-url` | $0.003 | per URL that came back |
+| `search` | $0.008 | per search |
+| `apify-actor-start` | $0.00005 | keep the default |
+| `apify-default-dataset-item` | — | remove: the Actor never writes to its dataset |
+
+Research, Datasets and Browser answer `404 not_available_on_apify`: their TinyFish cost ($2–3 per brief, $0.10 per row, $0.002 per minute) isn't covered by a flat event price. Free-plan users (`APIFY_USER_IS_PAYING` unset) get search and fetch only, because Apify pays developers nothing for them while TinyFish still bills every call. Charges go to `POST /v2/actor-runs/{id}/charge` directly, forwarding `X-Actor-Request-ID`, so single- and multi-tenant runs both work.
+
 ## Google login and platform wallets
 
 Google sign-in uses [Neon's managed Better Auth](https://neon.com/docs/auth/overview) (`@neon/auth`) and only exists for the web app. `/api/arc/v1/*` never reads a session: anyone can call it with an x402 payment.

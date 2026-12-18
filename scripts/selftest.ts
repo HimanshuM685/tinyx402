@@ -129,6 +129,20 @@ async function main() {
   const ag = AgentBody.parse({ url: "x.com", goal: "g", use_vault: true, profile_id: "p", agent_config: { max_steps: 10 } });
   assert.equal("use_vault" in ag || "profile_id" in ag, false);
   assert.equal(agentPayload(ag).agent_config.max_duration_seconds, 280);
+
+  // Apify: agent steps capped (flat event price), only search/fetch/agent sold, free plan limited.
+  const { apifyRefusal, apifyCount, APIFY_EVENTS, APIFY_AGENT_MAX_STEPS } = await import("../lib/apify");
+  assert.equal(agentPayload(ag, false).agent_config.max_steps, 10);
+  assert.equal(agentPayload(AgentBody.parse({ url: "x.com", goal: "g", agent_config: { max_steps: 500 } }), true).agent_config.max_steps, APIFY_AGENT_MAX_STEPS);
+  assert.equal(agentPayload(AgentBody.parse({ url: "x.com", goal: "g" }), true).agent_config.max_steps, APIFY_AGENT_MAX_STEPS);
+  assert.equal(agentPayload(AgentBody.parse({ url: "x.com", goal: "g" }), false).agent_config.max_steps, undefined);
+  assert.deepEqual(APIFY_EVENTS, { agent: "agent-run", fetch: "fetch-url", search: "search" });
+  assert.equal(apifyRefusal("search", false), null);
+  assert.equal(apifyRefusal("agent", true), null);
+  assert.equal(apifyRefusal("agent", false)?.status, 403);
+  assert.equal(apifyRefusal("research", true)?.status, 404);
+  assert.equal(apifyCount("fetch", { results: [1, 2, 3] }), 3);
+  assert.equal(apifyCount("search", null), 1);
   assert.equal("prior_run_id" in ResearchBody.parse({ query: "q", prior_run_id: "x", session_id: "y" }), false);
   assert.equal(DatasetBody.safeParse({ target_rows: 5 }).success, false); // needs prompt or spec
   assert.equal(DatasetBody.parse({ prompt: "cafes in Oakland" }).target_rows, 10);
@@ -138,7 +152,7 @@ async function main() {
     new Response(lines.map((l) => `data: ${JSON.stringify(l)}\n\n`).join("") + ": ping\n\n");
   const seen: string[] = [];
   const ok = await relayAgent(sse([{ type: "STARTED" }, { type: "HEARTBEAT" }, { type: "COMPLETE", status: "COMPLETED", result: { a: 1 } }]), (e) => seen.push(e));
-  assert.deepEqual(seen, ["started", "complete"]);
+  assert.deepEqual(seen, ["started"]); // COMPLETE carries the result: the caller sends it after payment
   assert.deepEqual((ok as { result: unknown }).result, { a: 1 });
   await assert.rejects(relayAgent(sse([{ type: "COMPLETE", status: "FAILED", error: "boom" }]), () => {}), /boom/);
   await assert.rejects(relayAgent(sse([{ type: "STARTED" }]), () => {}), /ended before/);
