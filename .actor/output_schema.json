@@ -1,0 +1,26 @@
+{
+  "actorOutputSchemaVersion": 1,
+  "title": "tinyx402 Standby outputs",
+  "description": "Results are returned over HTTP from the Standby server (not the default dataset). Use the container URL with Bearer auth; OpenAPI and llms.txt help agents discover endpoints.",
+  "type": "object",
+  "properties": {
+    "standbyUrl": {
+      "type": "string",
+      "title": "Standby HTTP base URL",
+      "description": "Live Server Actor URL. Call /api/arc/v1/* (or /api/whitechain/v1/*) with Authorization: Bearer <APIFY_TOKEN>.",
+      "template": "{{run.containerUrl}}"
+    },
+    "openapi": {
+      "type": "string",
+      "title": "OpenAPI specification",
+      "description": "Machine-readable API document for the same paths exposed on Standby.",
+      "template": "{{run.containerUrl}}/api/openapi"
+    },
+    "llmsTxt": {
+      "type": "string",
+      "title": "llms.txt (AI / MCP discovery)",
+      "description": "Plain-text endpoint map for coding agents and MCP-style discovery.",
+      "template": "{{run.containerUrl}}/llms.txt"
+    }
+  }
+}

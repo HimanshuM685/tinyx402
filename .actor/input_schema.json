@@ -1,0 +1,8 @@
+{
+  "title": "tinyx402 Standby input",
+  "description": "⚡ <b>Standby HTTP API — do not rely on the Start button.</b><br><br>tinyx402 runs as an Apify <b>Server Actor</b> (Standby mode). Call the live container URL with your Apify API token:<br><code>Authorization: Bearer &lt;APIFY_TOKEN&gt;</code><br><br>Example: <code>GET /api/arc/v1/search?query=x402</code><br><br>See the <b>README</b> for curl / TypeScript examples, the <b>Server</b> tab for the OpenAPI surface, and <code>/api/openapi</code> + <code>/llms.txt</code> on the Standby URL for agent discovery.<br><br>Any JSON left in this Input tab is ignored at runtime and does not affect Standby startup or billing.",
+  "type": "object",
+  "schemaVersion": 1,
+  "properties": {},
+  "required": []
+}

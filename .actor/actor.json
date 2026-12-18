@@ -1,12 +1,20 @@
 {
   "actorSpecification": 1,
   "name": "tinyx402",
-  "title": "tinyx402",
-  "description": "TinyFish web APIs (search, fetch, agent, datasets, browser) as an Apify Standby server. Pay per event on Apify; x402 stablecoin payments elsewhere.",
+  "title": "tinyx402 — TinyFish Search, Fetch, Agent & Browser API",
+  "description": "Standby HTTP API for TinyFish web Search, Fetch, browser Agent, Datasets, and remote Browser sessions. Pay per event on Apify; OpenAPI and llms.txt for agents.",
   "version": "0.1",
   "buildTag": "latest",
   "usesStandbyMode": true,
   "dockerfile": "./Dockerfile",
+  "readme": "./README.md",
+  "input": "./input_schema.json",
+  "output": "./output_schema.json",
+  "webServerSchema": "./openapi.json",
   "minMemoryMbytes": 512,
-  "maxMemoryMbytes": 2048
+  "maxMemoryMbytes": 2048,
+  "defaultMemoryMbytes": 1024,
+  "meta": {
+    "generatedBy": "Cursor with Composer"
+  }
 }
