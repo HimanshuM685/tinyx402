@@ -39,12 +39,12 @@ Pay-per-event pricing (matches `.actor/pay_per_event.json` / Console Monetizatio
 | --- | --- | --- |
 | `web-search` | $0.01 | One successful `/v1/search` |
 | `web-fetch` | $0.015 | One successful `/v1/fetch` (up to 10 URLs) |
-| `browser-session` | $0.03 | One successful `/v1/browser` |
-| `agent-run` | $0.05 | One completed agent run (`/v1/agent/run` or `/run-sse`) |
-| `dataset-row` | $0.02 | Per `target_rows` on `/v1/datasets` |
+| `browser-session` | $0.10 | One successful `/v1/browser` (idle timeout capped at 5 minutes) |
+| `agent-run` | $0.40 | One completed agent run (`/v1/agent/run` or `/run-sse`), up to 20 steps |
+| `dataset-row` | $0.15 | Per `target_rows` on `/v1/datasets` |
 | `apify-actor-start` | $0.00005 | Platform default when a Standby run starts (per GB memory) |
 
-Agent runs on Apify are capped at **20 steps** so the flat `agent-run` price stays bounded. Higher Apify subscription tiers may receive Store discounts — see the Actor **Pricing** tab.
+Agent runs on Apify are capped at **20 steps** so the flat `agent-run` price stays bounded. Agent, Datasets and Browser need a **paid Apify plan**; Search and Fetch work on every plan. Higher Apify subscription tiers may receive Store discounts — see the Actor **Pricing** tab.
 
 ## How to call the Standby API
 
@@ -69,19 +69,19 @@ curl -sS -X POST -H "Authorization: Bearer $APIFY_TOKEN" \
   -d '{"urls":["https://docs.apify.com"],"format":"markdown"}' \
   "$STANDBY_URL/api/arc/v1/fetch"
 
-# Browser agent ($0.05 on success)
+# Browser agent ($0.40 on success, paid plans)
 curl -sS -X POST -H "Authorization: Bearer $APIFY_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"url":"https://news.ycombinator.com","goal":"Return the top 3 story titles"}' \
   "$STANDBY_URL/api/arc/v1/agent/run"
 
-# Dataset job ($0.02 × target_rows)
+# Dataset job ($0.15 × target_rows, paid plans)
 curl -sS -X POST -H "Authorization: Bearer $APIFY_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"prompt":"Coffee shops in Oakland with a website","target_rows":5}' \
   "$STANDBY_URL/api/arc/v1/datasets"
 
-# Remote browser session ($0.03)
+# Remote browser session ($0.10, paid plans)
 curl -sS -X POST -H "Authorization: Bearer $APIFY_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"url":"https://example.com","timeout_seconds":120}' \

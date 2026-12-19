@@ -152,13 +152,17 @@ Suggested Console prices (Publishing → Monetization; also documented in `.acto
 | --- | --- | --- |
 | `web-search` (primary) | $0.01 | `/v1/search` |
 | `web-fetch` | $0.015 | `/v1/fetch` |
-| `browser-session` | $0.03 | `/v1/browser` |
-| `agent-run` | $0.05 | `/v1/agent/run` and `/v1/agent/run-sse` (only on `COMPLETE`/`COMPLETED`) |
-| `dataset-row` | $0.02 | `/v1/datasets` × `target_rows` |
+| `browser-session` | $0.10 | `/v1/browser`, idle timeout capped at 300 s |
+| `agent-run` | $0.40 | `/v1/agent/run` and `/v1/agent/run-sse` (only on `COMPLETE`/`COMPLETED`), max 20 steps |
+| `dataset-row` | $0.15 | `/v1/datasets` × `target_rows` |
 | `apify-actor-start` | $0.00005 | keep the platform default |
 | `apify-default-dataset-item` | — | remove if unused (this Actor does not write the default dataset) |
 
-**Research is disabled on Apify by default.** TinyFish bills the operator $2–$3 per completed research run, so a Store caller could lose the operator money. To enable it, set `APIFY_ENABLE_RESEARCH=1` and add Console events `research` / `research-max` priced **above** TinyFish cost (e.g. $2.50 / $3.50).
+**Research is disabled on Apify by default.** TinyFish bills the operator $2–$3 per completed research run, so a Store caller could lose the operator money. To enable it, set `APIFY_ENABLE_RESEARCH=1` and add Console events `research` / `research-max` priced so that your 80% share stays above TinyFish cost (e.g. $3.00 / $4.50).
+
+Why these prices: Apify pays you 80% of event revenue, and TinyFish bills $0.016 per agent step, $0.10 per dataset row and $0.002 per browser minute. At 20 steps an agent run costs up to $0.32, so `agent-run` at $0.40 leaves $0.32 after Apify's share; `dataset-row` at $0.15 leaves $0.12; `browser-session` at $0.10 leaves $0.08, or 40 minutes of browser time. Search ($0.005) and Fetch ($0.001 per URL) are already covered.
+
+**Free-plan Apify users get Search and Fetch only** (`403 paid_plan_required` otherwise). Apify pays developers nothing for free-plan usage while TinyFish still bills every call. The check reads `APIFY_USER_IS_PAYING=1`; set `APIFY_ALLOW_FREE_PLAN=1` on the Actor to lift it, for example for your own test runs.
 
 Callers hit the Actor's Standby URL with an Apify API token (`Authorization: Bearer …`). Paths stay chain-prefixed (`/api/arc/v1/search?…`) so the same OpenAPI/docs work; the chain segment is ignored for payment when PPE is active. The readiness probe is `GET /` with header `x-apify-container-server-readiness-probe` (answered in `proxy.ts`).
 

@@ -131,7 +131,7 @@ async function main() {
   assert.equal(agentPayload(ag).agent_config.max_duration_seconds, 280);
 
   // Apify Standby PPE: event keys, dataset-row counts, research gated behind opt-in, agent step cap.
-  const { APIFY_EVENTS, APIFY_AGENT_MAX_STEPS, apifyEventFor, apifyCount, apifyRefusal, onApify, apifyResearchEnabled } =
+  const { APIFY_EVENTS, APIFY_AGENT_MAX_STEPS, apifyEventFor, apifyCount, apifyRefusal, onApify, apifyResearchEnabled, apifyPayingUser } =
     await import("../lib/apify");
   assert.equal(onApify(), false); // selftest is not an Apify container
   assert.equal(agentPayload(ag, false).agent_config.max_steps, 10);
@@ -157,6 +157,27 @@ async function main() {
   assert.equal(apifyCount("datasets", {}), 10); // default rows
   assert.equal(apifyCount("datasets", { target_rows: 9999 }), 250); // clamped
   assert.equal(apifyRefusal("search"), null);
+  // Free plan (APIFY_USER_IS_PAYING unset): search + fetch only; Apify pays nothing for free usage.
+  const prevPaying = process.env.APIFY_USER_IS_PAYING;
+  const prevAllowFree = process.env.APIFY_ALLOW_FREE_PLAN;
+  delete process.env.APIFY_USER_IS_PAYING;
+  delete process.env.APIFY_ALLOW_FREE_PLAN;
+  assert.equal(apifyPayingUser(), false);
+  assert.equal(apifyRefusal("fetch"), null);
+  for (const p of ["agent", "datasets", "browser"] as const) assert.equal(apifyRefusal(p)?.error, "paid_plan_required", p);
+  process.env.APIFY_ALLOW_FREE_PLAN = "1";
+  assert.equal(apifyRefusal("agent"), null);
+  delete process.env.APIFY_ALLOW_FREE_PLAN;
+  process.env.APIFY_USER_IS_PAYING = "1";
+  assert.equal(apifyPayingUser(), true);
+  for (const p of ["agent", "datasets", "browser"] as const) assert.equal(apifyRefusal(p), null, p);
+  // Event prices must leave the operator's 80% share above TinyFish cost.
+  const ppe = (await import("../.actor/pay_per_event.json", { with: { type: "json" } })).default as Record<string, { eventPriceUsd: number }>;
+  const tinyfishCost: Record<string, number> = {
+    "web-search": 0.005, "web-fetch": 0.01, "agent-run": 0.016 * APIFY_AGENT_MAX_STEPS, "dataset-row": 0.1, research: 2, "research-max": 3,
+  };
+  for (const [ev, cost] of Object.entries(tinyfishCost)) assert.ok(ppe[ev].eventPriceUsd * 0.8 > cost, `${ev} must clear TinyFish cost`);
+  assert.ok(ppe["browser-session"].eventPriceUsd * 0.8 >= 0.002 * 30, "browser-session covers 30+ minutes");
   assert.equal(apifyRefusal("research")?.status, 404);
   assert.equal(apifyRefusal("research")?.error, "not_available_on_apify");
   const prevResearch = process.env.APIFY_ENABLE_RESEARCH;
@@ -167,6 +188,10 @@ async function main() {
   assert.equal(apifyEventFor("research", { mode: "max" }), "research-max");
   if (prevResearch === undefined) delete process.env.APIFY_ENABLE_RESEARCH;
   else process.env.APIFY_ENABLE_RESEARCH = prevResearch;
+  if (prevPaying === undefined) delete process.env.APIFY_USER_IS_PAYING;
+  else process.env.APIFY_USER_IS_PAYING = prevPaying;
+  if (prevAllowFree === undefined) delete process.env.APIFY_ALLOW_FREE_PLAN;
+  else process.env.APIFY_ALLOW_FREE_PLAN = prevAllowFree;
 
   // Charge API shape: mock the Apify endpoint and ensure requestId + idempotency-key are sent.
   {

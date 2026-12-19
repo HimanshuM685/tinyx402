@@ -11,27 +11,27 @@
   },
   "browser-session": {
     "eventTitle": "Browser session",
-    "eventDescription": "Remote CDP browser session via /v1/browser",
-    "eventPriceUsd": 0.03
+    "eventDescription": "Remote CDP browser session via /v1/browser, idle timeout capped at 5 minutes. Paid Apify plans only.",
+    "eventPriceUsd": 0.1
   },
   "agent-run": {
     "eventTitle": "Agent run",
-    "eventDescription": "One completed browser agent run (/v1/agent/run or /v1/agent/run-sse)",
-    "eventPriceUsd": 0.05
+    "eventDescription": "One completed browser agent run (/v1/agent/run or /v1/agent/run-sse), up to 20 steps. Paid Apify plans only.",
+    "eventPriceUsd": 0.4
   },
   "dataset-row": {
     "eventTitle": "Dataset row",
-    "eventDescription": "One target dataset row via /v1/datasets (charged target_rows times)",
-    "eventPriceUsd": 0.02
+    "eventDescription": "One target dataset row via /v1/datasets (charged target_rows times). Paid Apify plans only.",
+    "eventPriceUsd": 0.15
   },
   "research": {
     "eventTitle": "Research (deep)",
-    "eventDescription": "Opt-in only (APIFY_ENABLE_RESEARCH=1). Must stay above TinyFish $2/run.",
-    "eventPriceUsd": 2.5
+    "eventDescription": "Opt-in only (APIFY_ENABLE_RESEARCH=1). TinyFish charges $2/run; you keep 80% after Apify's share.",
+    "eventPriceUsd": 3.0
   },
   "research-max": {
     "eventTitle": "Research (max)",
-    "eventDescription": "Opt-in only (APIFY_ENABLE_RESEARCH=1). Must stay above TinyFish $3/run.",
-    "eventPriceUsd": 3.5
+    "eventDescription": "Opt-in only (APIFY_ENABLE_RESEARCH=1). TinyFish charges $3/run; you keep 80% after Apify's share.",
+    "eventPriceUsd": 4.5
   }
 }

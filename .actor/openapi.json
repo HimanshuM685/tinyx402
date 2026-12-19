@@ -132,7 +132,7 @@
       "post": {
         "operationId": "agentRun",
         "summary": "Browser agent run",
-        "description": "Goal-based browser automation. Charges event agent-run ($0.05) only when the run completes successfully. Cap is 20 steps on Apify.",
+        "description": "Goal-based browser automation. Charges event agent-run ($0.40) only when the run completes successfully. Capped at 20 steps. Paid Apify plans only.",
         "requestBody": {
           "required": true,
           "content": {
@@ -190,7 +190,7 @@
       "post": {
         "operationId": "createDataset",
         "summary": "Create web dataset",
-        "description": "Structured dataset filled from the web. Charges event dataset-row ($0.02) × target_rows on acceptance.",
+        "description": "Structured dataset filled from the web. Charges event dataset-row ($0.15) × target_rows on acceptance. Paid Apify plans only.",
         "requestBody": {
           "required": true,
           "content": {
@@ -219,7 +219,7 @@
       "post": {
         "operationId": "browserSession",
         "summary": "Remote browser session",
-        "description": "Start a CDP browser session. Charges event browser-session ($0.03) on success.",
+        "description": "Start a CDP browser session. Charges event browser-session ($0.10) on success. Idle timeout capped at 300 s. Paid Apify plans only.",
         "requestBody": {
           "required": false,
           "content": {

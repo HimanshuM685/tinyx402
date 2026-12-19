@@ -30,6 +30,21 @@ export const apifyResearchEnabled = () => process.env.APIFY_ENABLE_RESEARCH === 
 /** TinyFish bills per agent step and reports no step count, so a flat agent-run price assumes this cap. */
 export const APIFY_AGENT_MAX_STEPS = 20;
 
+/**
+ * TinyFish bills browser sessions per minute ($0.002) and a session lives until it idles out, so on
+ * Apify the inactivity timeout is capped to keep a flat browser-session price bounded.
+ */
+export const APIFY_BROWSER_MAX_IDLE_SECONDS = 300;
+
+/**
+ * Apify sets APIFY_USER_IS_PAYING=1 when the user who started the run is on a paid plan. Free-plan
+ * users earn the developer nothing (Apify pays out only on paid plans) while TinyFish still bills
+ * every call, so they get the products whose TinyFish cost is a fraction of a cent.
+ * APIFY_ALLOW_FREE_PLAN=1 lifts the limit (for example for the owner's own test runs).
+ */
+export const apifyPayingUser = () => process.env.APIFY_USER_IS_PAYING === "1" || process.env.APIFY_ALLOW_FREE_PLAN === "1";
+const FREE_PLAN_PRODUCTS: readonly Product[] = ["search", "fetch"];
+
 /** Pay-per-event keys charged on successful responses (status < 400 / COMPLETED agent runs). */
 export const APIFY_EVENTS = {
   search: "web-search",
@@ -68,6 +83,9 @@ export function apifyRefusal(
   }
   if (!apifyEventFor(product, body)) {
     return { status: 404, error: "not_available_on_apify", message: `${product} is not offered on Apify.` };
+  }
+  if (!apifyPayingUser() && !FREE_PLAN_PRODUCTS.includes(product)) {
+    return { status: 403, error: "paid_plan_required", message: `${product} needs a paid Apify plan. Search and fetch work on every plan.` };
   }
   return null;
 }
