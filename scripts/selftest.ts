@@ -168,35 +168,148 @@ async function main() {
   if (prevResearch === undefined) delete process.env.APIFY_ENABLE_RESEARCH;
   else process.env.APIFY_ENABLE_RESEARCH = prevResearch;
 
-  // Charge API shape: mock the Apify endpoint and ensure requestId + idempotency-key are sent.
+  // Suggested Console prices cover TinyFish's worst-case cost after Apify's 20% share.
   {
-    const { apifyCharge } = await import("../lib/apify");
-    const prev = {
-      run: process.env.ACTOR_RUN_ID,
-      token: process.env.APIFY_TOKEN,
-      base: process.env.APIFY_API_BASE_URL,
-      fetch: globalThis.fetch,
-    };
-    process.env.ACTOR_RUN_ID = "run_test";
+    const { readFileSync } = await import("node:fs");
+    const ppe = JSON.parse(readFileSync(new URL("../.actor/pay_per_event.json", import.meta.url), "utf8"));
+    const cost = { "agent-run": 0.016 * APIFY_AGENT_MAX_STEPS, "dataset-row": 0.1, "browser-session": 0.002 * 60, research: 2, "research-max": 3 };
+    for (const [event, usd] of Object.entries(cost)) assert.ok(ppe[event].eventPriceUsd * 0.8 >= usd - 1e-9, `${event} is priced below cost`);
+  }
+
+  // Apify billing: nothing runs unless it can be paid for, and every charge has its own key.
+  {
+    const { apifyAdmit } = await import("../lib/apify");
+    const { paidRoute } = await import("../lib/x402");
+    const { NextRequest, NextResponse } = await import("next/server");
+    const KEYS = ["APIFY_IS_AT_HOME", "ACTOR_RUN_ID", "APIFY_TOKEN", "APIFY_API_BASE_URL", "APIFY_USER_IS_PAYING", "ACTOR_MAX_TOTAL_CHARGE_USD"];
+    const prevEnv = KEYS.map((k) => [k, process.env[k]] as const);
+    const prevFetch = globalThis.fetch;
+    const prevError = console.error;
+    console.error = () => {}; // the refusals below log on purpose
+    delete process.env.ACTOR_MAX_TOTAL_CHARGE_USD;
+    process.env.APIFY_IS_AT_HOME = "1";
     process.env.APIFY_TOKEN = "tok_test";
     process.env.APIFY_API_BASE_URL = "https://apify.test";
-    let seen: { url: string; init: RequestInit } | null = null;
+
+    let run: object = {};
+    let runStatus = 200;
+    let chargeStatus = 201;
+    let charges: { url: string; key: string; auth: string; body: Record<string, unknown> }[] = [];
     globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
-      seen = { url: String(url), init: init ?? {} };
-      return new Response("{}", { status: 200 });
+      if (init?.method !== "POST") return Response.json({ data: run }, { status: runStatus });
+      const h = init.headers as Record<string, string>;
+      charges.push({ url: String(url), key: h["idempotency-key"], auth: h.Authorization, body: JSON.parse(String(init.body)) });
+      return new Response("{}", { status: chargeStatus });
     }) as typeof fetch;
-    await apifyCharge({ headers: new Headers({ "x-actor-request-id": "req_abc" }) }, "web-search", 1);
-    assert.equal(seen!.url, "https://apify.test/v2/actor-runs/run_test/charge");
-    assert.equal((seen!.init.headers as Record<string, string>).Authorization, "Bearer tok_test");
-    assert.equal((seen!.init.headers as Record<string, string>)["idempotency-key"], "req_abc:web-search:1");
-    assert.deepEqual(JSON.parse(String(seen!.init.body)), { eventName: "web-search", count: 1, requestId: "req_abc" });
-    if (prev.run === undefined) delete process.env.ACTOR_RUN_ID;
-    else process.env.ACTOR_RUN_ID = prev.run;
-    if (prev.token === undefined) delete process.env.APIFY_TOKEN;
-    else process.env.APIFY_TOKEN = prev.token;
-    if (prev.base === undefined) delete process.env.APIFY_API_BASE_URL;
-    else process.env.APIFY_API_BASE_URL = prev.base;
-    globalThis.fetch = prev.fetch;
+
+    const flat = (eventPriceUsd: number) => ({ eventPriceUsd });
+    const pricingInfo = {
+      pricingPerEvent: {
+        actorChargeEvents: {
+          "web-search": flat(0.01),
+          "dataset-row": flat(0.15),
+          "agent-run": { eventTieredPricingUsd: { FREE: { tieredEventPriceUsd: 0.5 }, GOLD: { tieredEventPriceUsd: 0.4 } } },
+        },
+      },
+    };
+    let n = 0;
+    const start = (r: object, paying = true) => {
+      process.env.ACTOR_RUN_ID = `run_${++n}`; // billing is cached per run id
+      process.env.APIFY_USER_IS_PAYING = paying ? "1" : "";
+      run = { pricingInfo, ...r };
+      charges = [];
+    };
+    const req = (id?: string) => ({ headers: new Headers(id ? { "x-actor-request-id": id } : {}) });
+    const outcome = async (...args: Parameters<typeof apifyAdmit>) => (await apifyAdmit(...args)).refused?.error ?? "ok";
+
+    // A repeated X-Actor-Request-ID still pays for every call, end to end through the route.
+    start({ options: { maxTotalChargeUsd: 0.03 } });
+    let handled = 0;
+    let handlerStatus = 200;
+    const route = paidRoute("search", "t", async () => {
+      handled++;
+      return NextResponse.json({ results: [] }, { status: handlerStatus });
+    });
+    const call = () =>
+      route(new NextRequest("http://x/api/arc/v1/search?query=q", { headers: { "x-actor-request-id": "same" } }), {
+        params: Promise.resolve({ chain: "arc" }),
+      });
+    assert.equal((await call()).status, 200);
+    assert.equal((await call()).status, 200);
+    assert.equal(charges.length, 2);
+    assert.notEqual(charges[0].key, charges[1].key);
+    assert.ok(!charges[0].key.includes("same"));
+    assert.equal(charges[0].url, `https://apify.test/v2/actor-runs/run_${n}/charge`);
+    assert.equal(charges[0].auth, "Bearer tok_test");
+    assert.deepEqual(charges[0].body, { eventName: "web-search", count: 1 }); // caller-owned run: no request id
+    // A failed call gives its reservation back; the third success then uses up the limit.
+    handlerStatus = 502;
+    assert.equal((await call()).status, 502);
+    handlerStatus = 200;
+    assert.equal((await call()).status, 200);
+    const over = await call();
+    assert.equal(over.status, 402);
+    assert.equal((await over.json()).error, "spending_limit_reached");
+    assert.equal(handled, 4); // the refused call never reached the handler
+    assert.equal(charges.length, 3);
+
+    // A charge that fails withholds the result.
+    start({});
+    chargeStatus = 400;
+    assert.equal((await call()).status, 402);
+    chargeStatus = 201;
+
+    // The whole dataset must fit, counting what the run was charged before this container started.
+    start({ options: { maxTotalChargeUsd: 1 } });
+    assert.equal(await outcome(req(), "datasets", { target_rows: 250 }), "spending_limit_reached");
+    start({ options: { maxTotalChargeUsd: 1 }, chargedEventCounts: { "dataset-row": 6 } });
+    assert.equal(await outcome(req(), "datasets", { target_rows: 1 }), "spending_limit_reached");
+    assert.equal(await outcome(req(), "search"), "ok");
+    // Parallel calls can't share one budget.
+    start({ options: { maxTotalChargeUsd: 1.5 } });
+    const parallel = await Promise.all([1, 2, 3].map(() => outcome(req(), "datasets", { target_rows: 10 })));
+    assert.deepEqual(parallel.sort(), ["ok", "spending_limit_reached", "spending_limit_reached"]);
+    // Tiered events are held at their dearest tier; a zero limit is a limit; the env var is the fallback.
+    start({ options: { maxTotalChargeUsd: 0.45 } });
+    assert.equal(await outcome(req(), "agent"), "spending_limit_reached");
+    start({ options: { maxTotalChargeUsd: 0 } });
+    assert.equal(await outcome(req(), "search"), "spending_limit_reached");
+    process.env.ACTOR_MAX_TOTAL_CHARGE_USD = "0.005";
+    start({});
+    assert.equal(await outcome(req(), "search"), "spending_limit_reached");
+    delete process.env.ACTOR_MAX_TOTAL_CHARGE_USD;
+    start({});
+    assert.equal(await outcome(req(), "datasets", { target_rows: 250 }), "ok"); // no limit set
+    assert.equal(await outcome(req(), "browser"), "billing_unavailable"); // no price in Console
+
+    // Free plan: search only, on the caller's own run and in the shared free-user pool.
+    start({}, false);
+    assert.equal(await outcome(req(), "search"), "ok");
+    for (const p of ["agent", "datasets", "browser"] as const) assert.equal(await outcome(req(), p), "paid_plan_required");
+    start({ standby: { deployment: "MULTI_TENANT_FREE_USERS" } }); // the operator's own plan must not count
+    assert.equal(await outcome(req("r"), "agent"), "paid_plan_required");
+
+    // Shared runs carry no prices or limit of their own: Apify applies them per request id.
+    start({ standby: { deployment: "MULTI_TENANT_PAYING_USERS" }, pricingInfo: undefined }, false);
+    assert.equal(await outcome(req(), "agent"), "missing_request_id");
+    const shared = await apifyAdmit(req("req_abc"), "datasets", { target_rows: 25 });
+    assert.ok(!shared.refused);
+    await shared.charge();
+    assert.deepEqual(charges[0].body, { eventName: "dataset-row", count: 25, requestId: "req_abc" });
+
+    // Apify unreachable: refuse, then recover on the next request.
+    start({});
+    runStatus = 500;
+    assert.equal(await outcome(req(), "search"), "billing_unavailable");
+    runStatus = 200;
+    assert.equal(await outcome(req(), "search"), "ok");
+
+    globalThis.fetch = prevFetch;
+    console.error = prevError;
+    for (const [k, v] of prevEnv) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
   }
 
   assert.equal("prior_run_id" in ResearchBody.parse({ query: "q", prior_run_id: "x", session_id: "y" }), false);

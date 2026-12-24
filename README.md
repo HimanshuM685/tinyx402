@@ -152,13 +152,21 @@ Suggested Console prices (Publishing → Monetization; also documented in `.acto
 | --- | --- | --- |
 | `web-search` (primary) | $0.01 | `/v1/search` |
 | `web-fetch` | $0.015 | `/v1/fetch` |
-| `browser-session` | $0.03 | `/v1/browser` |
-| `agent-run` | $0.05 | `/v1/agent/run` and `/v1/agent/run-sse` (only on `COMPLETE`/`COMPLETED`) |
-| `dataset-row` | $0.02 | `/v1/datasets` × `target_rows` |
+| `browser-session` | $0.15 | `/v1/browser` |
+| `agent-run` | $0.40 | `/v1/agent/run` and `/v1/agent/run-sse` (only on `COMPLETE`/`COMPLETED`) |
+| `dataset-row` | $0.15 | `/v1/datasets` × `target_rows` |
 | `apify-actor-start` | $0.00005 | keep the platform default |
 | `apify-default-dataset-item` | — | remove if unused (this Actor does not write the default dataset) |
 
-**Research is disabled on Apify by default.** TinyFish bills the operator $2–$3 per completed research run, so a Store caller could lose the operator money. To enable it, set `APIFY_ENABLE_RESEARCH=1` and add Console events `research` / `research-max` priced **above** TinyFish cost (e.g. $2.50 / $3.50).
+The prices cover TinyFish's worst case after Apify's 20% share: $0.016 × 20 agent steps, $0.10 per dataset row, and one hour of browser at $0.002 per minute (a session kept active for longer can still cost more). `pnpm selftest` checks this for `.actor/pay_per_event.json`. The file does not set the live prices: enter them in Console.
+
+Before a call reaches TinyFish, `apifyAdmit()` reads the run from the Apify API and refuses it when it can't be paid for:
+
+- **Free-plan users** get search and fetch only (`403 paid_plan_required`), because Apify pays developers nothing for them while TinyFish still bills the operator. This also applies to your own runs if your Apify account is on the free plan.
+- **Spending limit:** Apify's charge API reports success above the user's maximum charge but never pays those charges out. Runs in the caller's account answer `402 spending_limit_reached` instead. On multi-tenant runs Apify applies each caller's limit itself.
+- **Missing price:** an event with no price in Console answers `503 billing_unavailable`.
+
+**Research is disabled on Apify by default.** TinyFish bills the operator $2–$3 per completed research run, so a Store caller could lose the operator money. To enable it, set `APIFY_ENABLE_RESEARCH=1` and add Console events `research` / `research-max` priced at $2.50 / $3.75 or more.
 
 Callers hit the Actor's Standby URL with an Apify API token (`Authorization: Bearer …`). Paths stay chain-prefixed (`/api/arc/v1/search?…`) so the same OpenAPI/docs work; the chain segment is ignored for payment when PPE is active. The readiness probe is `GET /` with header `x-apify-container-server-readiness-probe` (answered in `proxy.ts`).
 

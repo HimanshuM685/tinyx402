@@ -29,7 +29,7 @@ import { sseResponse, type Emit } from "./sse";
 import { issues, SearchQuery, FetchBody, AgentBody, ResearchBody, DatasetBody, BrowserBody } from "./schemas";
 import { DEFAULTS, buildRequest, type Id } from "./playground";
 import { upstreamFailure, UpstreamError } from "./tinyfish";
-import { apifyCharge, apifyCount, apifyEventFor, apifyRefusal, onApify } from "./apify";
+import { apifyAdmit, onApify } from "./apify";
 
 // Only a real public URL: a localhost icon in a Bazaar listing is worse than none.
 const SITE = process.env.NEXT_PUBLIC_SITE_URL;
@@ -183,25 +183,36 @@ export function paidRoute(product: Product, description: string, handler: Handle
 }
 
 /**
- * Apify Standby: no x402. The platform authenticated the caller; run the handler and, on success
+ * Apify Standby: no x402. Check the call can be paid for, run the handler and, on success
  * (status < 400), charge the matching PPE event before the response leaves. A failed charge
  * withholds the result, the same way a failed x402 settlement does.
  */
 async function apifyRoute(product: Product, req: NextRequest, chain: ChainCtx, handler: Handler) {
   const input = await readInput(req);
-  const refused = apifyRefusal(product, input);
-  if (refused) return NextResponse.json({ error: refused.error, message: refused.message, charged: false }, { status: refused.status });
-  const eventName = apifyEventFor(product, input)!;
-  const res = await handler(req, chain);
-  if (res.status >= 400) return res;
+  const admission = await apifyAdmit(req, product, input);
+  if (admission.refused) return apifyRefused(admission.refused);
+  let res: NextResponse;
   try {
-    await apifyCharge(req, eventName, apifyCount(product, input));
+    res = await handler(req, chain);
+  } catch (e) {
+    admission.release();
+    throw e;
+  }
+  if (res.status >= 400) {
+    admission.release();
+    return res;
+  }
+  try {
+    await admission.charge();
   } catch (e) {
     console.error(e);
     return NextResponse.json({ error: "charge_failed", message: "Apify could not charge this call", charged: false }, { status: 402 });
   }
   return res;
 }
+
+const apifyRefused = ({ status, error, message }: { status: number; error: string; message: string }) =>
+  NextResponse.json({ error, message, charged: false }, { status });
 
 function paidWith(req: NextRequest) {
   const h = req.headers.get("payment-signature") || req.headers.get("x-payment");
@@ -347,17 +358,17 @@ async function apifyStream<T>(
   open: (input: T, signal: AbortSignal) => Promise<Response>,
   relay: (upstream: Response, emit: Emit) => Promise<unknown>,
 ) {
-  const refused = apifyRefusal(product);
-  if (refused) return NextResponse.json({ error: refused.error, message: refused.message, charged: false }, { status: refused.status });
-  const eventName = apifyEventFor(product)!;
   const parsed = schema.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return badRequest("Invalid body", issues(parsed.error));
+  const admission = await apifyAdmit(req, product, parsed.data);
+  if (admission.refused) return apifyRefused(admission.refused);
   const abort = new AbortController();
   let upstream: Response;
   try {
     upstream = await open(parsed.data, abort.signal);
     if (!upstream.ok || !upstream.body) throw new UpstreamError(upstream.status, await upstream.json().catch(() => null));
   } catch (e) {
+    admission.release();
     return upstreamFailure(e);
   }
   return sseResponse(async (emit, signal) => {
@@ -366,18 +377,19 @@ async function apifyStream<T>(
     try {
       output = await relay(upstream, emit);
     } catch (error) {
+      admission.release();
       emit("error", { error: "run_failed", message: (error as Error).message, charged: false });
       return;
     }
     try {
-      await apifyCharge(req, eventName, 1);
+      await admission.charge();
     } catch (e) {
       console.error(e);
       emit("error", { error: "charge_failed", message: "Apify could not charge this run", charged: false });
       return;
     }
     emit("complete", output);
-    emit("payment", { provider: "apify", eventName, success: true });
+    emit("payment", { provider: "apify", eventName: admission.eventName, success: true });
     emit("done", { ok: true });
   });
 }

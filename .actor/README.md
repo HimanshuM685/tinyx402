@@ -39,12 +39,15 @@ Pay-per-event pricing (matches `.actor/pay_per_event.json` / Console Monetizatio
 | --- | --- | --- |
 | `web-search` | $0.01 | One successful `/v1/search` |
 | `web-fetch` | $0.015 | One successful `/v1/fetch` (up to 10 URLs) |
-| `browser-session` | $0.03 | One successful `/v1/browser` |
-| `agent-run` | $0.05 | One completed agent run (`/v1/agent/run` or `/run-sse`) |
-| `dataset-row` | $0.02 | Per `target_rows` on `/v1/datasets` |
+| `browser-session` | $0.15 | One successful `/v1/browser` |
+| `agent-run` | $0.40 | One completed agent run (`/v1/agent/run` or `/run-sse`) |
+| `dataset-row` | $0.15 | Per `target_rows` on `/v1/datasets` |
 | `apify-actor-start` | $0.00005 | Platform default when a Standby run starts (per GB memory) |
 
 Agent runs on Apify are capped at **20 steps** so the flat `agent-run` price stays bounded. Higher Apify subscription tiers may receive Store discounts — see the Actor **Pricing** tab.
+
+- **Free Apify plan:** Search and Fetch only. Agent, Datasets and Browser answer `403 paid_plan_required`.
+- **Maximum charge per run:** a call that costs more than what is left of your limit answers `402 spending_limit_reached` before it runs, so you are not charged. Datasets need room for `target_rows` × the row price.
 
 ## How to call the Standby API
 
@@ -57,7 +60,7 @@ Agent runs on Apify are capped at **20 steps** so the flat `agent-run` price sta
 
 ```bash
 export APIFY_TOKEN="apify_api_…"
-export STANDBY_URL="https://tinyx402.apify.actor"   # or your run's container URL
+export STANDBY_URL="https://tinyx402.apify.actor"
 
 # Web search ($0.01)
 curl -sS -H "Authorization: Bearer $APIFY_TOKEN" \
@@ -69,7 +72,7 @@ curl -sS -X POST -H "Authorization: Bearer $APIFY_TOKEN" \
   -d '{"urls":["https://docs.apify.com"],"format":"markdown"}' \
   "$STANDBY_URL/api/arc/v1/fetch"
 
-# Browser agent ($0.05 on success)
+# Browser agent ($0.40 on success)
 curl -sS -X POST -H "Authorization: Bearer $APIFY_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"url":"https://news.ycombinator.com","goal":"Return the top 3 story titles"}' \

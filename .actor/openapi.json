@@ -3,7 +3,7 @@
   "info": {
     "title": "tinyx402 Standby API",
     "version": "0.1.0",
-    "description": "TinyFish web APIs (Search, Fetch, Agent, Datasets, Browser) as an Apify Server Actor. Authenticate with an Apify API token. Successful calls are billed as pay-per-event charges; failed responses (HTTP ≥ 400) are not charged. Paths keep a chain prefix (/api/arc/… or /api/whitechain/…) for OpenAPI compatibility; on Apify the chain segment does not select a payment rail."
+    "description": "TinyFish web APIs (Search, Fetch, Agent, Datasets, Browser) as an Apify Server Actor. Authenticate with an Apify API token. Successful calls are billed as pay-per-event charges; failed responses (HTTP ≥ 400) are not charged. Agent, datasets and browser need a paid Apify plan (403 paid_plan_required). A call priced above what is left of the run's maximum charge is refused before it runs (402 spending_limit_reached). Paths keep a chain prefix (/api/arc/… or /api/whitechain/…) for OpenAPI compatibility; on Apify the chain segment does not select a payment rail."
   },
   "servers": [
     {
@@ -132,7 +132,7 @@
       "post": {
         "operationId": "agentRun",
         "summary": "Browser agent run",
-        "description": "Goal-based browser automation. Charges event agent-run ($0.05) only when the run completes successfully. Cap is 20 steps on Apify.",
+        "description": "Goal-based browser automation. Charges event agent-run ($0.40) only when the run completes successfully. Cap is 20 steps on Apify.",
         "requestBody": {
           "required": true,
           "content": {
@@ -190,7 +190,7 @@
       "post": {
         "operationId": "createDataset",
         "summary": "Create web dataset",
-        "description": "Structured dataset filled from the web. Charges event dataset-row ($0.02) × target_rows on acceptance.",
+        "description": "Structured dataset filled from the web. Charges event dataset-row ($0.15) × target_rows on acceptance.",
         "requestBody": {
           "required": true,
           "content": {
@@ -219,7 +219,7 @@
       "post": {
         "operationId": "browserSession",
         "summary": "Remote browser session",
-        "description": "Start a CDP browser session. Charges event browser-session ($0.03) on success.",
+        "description": "Start a CDP browser session. Charges event browser-session ($0.15) on success.",
         "requestBody": {
           "required": false,
           "content": {
